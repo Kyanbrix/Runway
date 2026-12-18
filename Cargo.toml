@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/finance-core", "ui", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+finance-core = { path = "crates/finance-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+# Dioxus web builds use these profiles (wasm size + fast dev rebuilds).
+[profile.wasm-dev]
+inherits = "dev"
+opt-level = 1
+
+[profile.server-dev]
+inherits = "dev"
+
+[profile.android-dev]
+inherits = "dev"

@@ -1,0 +1,18 @@
+[package]
+name = "runway-ui"
+description = "Dioxus frontend for Runway, compiled to WebAssembly and hosted by Tauri"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dioxus = { version = "0.7.10", features = ["web"] }
+finance-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+gloo-timers = { version = "0.3", features = ["futures"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Storage", "MediaQueryList"] }

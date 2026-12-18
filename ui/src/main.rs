@@ -1,0 +1,197 @@
+//! Runway UI: a Dioxus app compiled to WebAssembly and hosted by Tauri.
+
+mod bridge;
+mod components;
+mod pages;
+mod store;
+
+use dioxus::prelude::*;
+use finance_core::ThemePref;
+
+use components::icons::{Icon, Svg};
+use components::widgets::{ConfirmDialog, ToastHost, TxEditor};
+use store::{Editor, LoadState, Page, Store, use_store};
+
+const STYLES: Asset = asset!("/assets/main.css");
+const FONT: Asset = asset!("/assets/fonts/SchibstedGrotesk.ttf");
+const FAVICON: Asset = asset!("/assets/favicon.svg");
+
+fn main() {
+    dioxus::launch(App);
+}
+
+#[component]
+fn App() -> Element {
+    let store = use_context_provider(Store::new);
+
+    // Load saved data once.
+    use_hook(move || {
+        let mut data = store.data;
+        let mut load = store.load;
+        spawn(async move {
+            match bridge::load().await {
+                Ok(Some(saved)) => {
+                    data.set(saved);
+                    load.set(LoadState::Ready);
+                }
+                Ok(None) => load.set(LoadState::Ready),
+                Err(e) => load.set(LoadState::Failed(e)),
+            }
+        });
+    });
+
+    // Keep "today" right if the app stays open past midnight.
+    use_hook(move || {
+        let mut today = store.today;
+        spawn(async move {
+            loop {
+                gloo_timers::future::TimeoutFuture::new(60_000).await;
+                let now = bridge::today();
+                if *today.peek() != now {
+                    today.set(now);
+                }
+            }
+        });
+    });
+
+    // Apply the theme to <html> so the whole window follows it.
+    use_effect(move || {
+        let dark = match store.data.read().settings.theme {
+            ThemePref::System => bridge::prefers_dark(),
+            ThemePref::Light => false,
+            ThemePref::Dark => true,
+        };
+        bridge::apply_theme(dark);
+    });
+
+    let font_face = format!(
+        "@font-face {{ font-family: 'Schibsted Grotesk'; src: url('{FONT}') format('truetype'); font-weight: 400 900; font-display: swap; }}"
+    );
+
+    rsx! {
+        document::Title { "Runway" }
+        document::Link { rel: "icon", href: FAVICON }
+        document::Stylesheet { href: STYLES }
+        style { "{font_face}" }
+        match (store.load)() {
+            LoadState::Loading => rsx! { div { class: "splash", p { class: "wordmark", "Runway" } } },
+            LoadState::Failed(msg) => rsx! { LoadError { msg } },
+            LoadState::Ready => {
+                if store.data.read().settings.onboarded {
+                    rsx! { Shell {} }
+                } else {
+                    rsx! { pages::onboarding::Onboarding {} ToastHost {} }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn LoadError(msg: String) -> Element {
+    rsx! {
+        main { class: "onboarding",
+            div { class: "onboarding-card",
+                p { class: "wordmark", "Runway" }
+                h1 { "Your data couldn't be opened" }
+                p { class: "lede", "{msg}" }
+                p { class: "muted",
+                    "Nothing has been changed or deleted. Close Runway and check that the data file is readable, then open it again."
+                }
+            }
+        }
+    }
+}
+
+fn icon_for(page: Page) -> Icon {
+    match page {
+        Page::Overview => Icon::Overview,
+        Page::Transactions => Icon::List,
+        Page::Budgets => Icon::Target,
+        Page::Accounts => Icon::Card,
+        Page::Goals => Icon::Flag,
+        Page::Suggestions => Icon::Bulb,
+        Page::Settings => Icon::Settings,
+    }
+}
+
+#[component]
+fn Shell() -> Element {
+    let store = use_store();
+    let mut page = store.page;
+    let mut editor = store.editor;
+    let mut save_error = store.save_error;
+    let dark = store.data.read().settings.theme;
+
+    rsx! {
+        div {
+            class: "shell",
+            onkeydown: move |e| {
+                let m = e.modifiers();
+                if (m.ctrl() || m.meta()) && e.key() == Key::Character("n".into()) {
+                    e.prevent_default();
+                    editor.set(Some(Editor::New(finance_core::TxKind::Expense)));
+                }
+            },
+            a { class: "skip-link", href: "#content", "Skip to content" }
+            nav { class: "sidebar", "aria-label": "Main",
+                p { class: "wordmark", "Runway" }
+                ul {
+                    {Page::ALL.iter().map(|p| {
+                        let p = *p;
+                        let on = page() == p;
+                        rsx! {
+                            li { key: "{p.label()}",
+                                button {
+                                    class: if on { "nav-item on" } else { "nav-item" },
+                                    "aria-current": if on { "page" } else { "false" },
+                                    onclick: move |_| page.set(p),
+                                    Svg { icon: icon_for(p), size: 20 }
+                                    span { class: "nav-long", "{p.label()}" }
+                                    span { class: "nav-short", "{p.short_label()}" }
+                                }
+                            }
+                        }
+                    })}
+                }
+                div { class: "sidebar-foot",
+                    button {
+                        class: "nav-item",
+                        title: "Switch theme",
+                        onclick: move |_| {
+                            let next = match dark {
+                                ThemePref::System => if bridge::prefers_dark() { ThemePref::Light } else { ThemePref::Dark },
+                                ThemePref::Light => ThemePref::Dark,
+                                ThemePref::Dark => ThemePref::Light,
+                            };
+                            store.update(|d| d.settings.theme = next);
+                        },
+                        Svg { icon: if matches!(dark, ThemePref::Dark) || (dark == ThemePref::System && bridge::prefers_dark()) { Icon::Sun } else { Icon::Moon }, size: 20 }
+                        span { if matches!(dark, ThemePref::Dark) || (dark == ThemePref::System && bridge::prefers_dark()) { "Light theme" } else { "Dark theme" } }
+                    }
+                }
+            }
+            main { id: "content", class: "content", tabindex: "-1",
+                if let Some(err) = save_error() {
+                    div { class: "inline-alert critical", role: "alert",
+                        Svg { icon: Icon::AlertOctagon, size: 16 }
+                        span { "Your last change wasn't saved: {err}" }
+                        button { class: "btn link", onclick: move |_| save_error.set(None), "Dismiss" }
+                    }
+                }
+                match page() {
+                    Page::Overview => rsx! { pages::overview::Overview {} },
+                    Page::Transactions => rsx! { pages::transactions::Transactions {} },
+                    Page::Budgets => rsx! { pages::budgets::Budgets {} },
+                    Page::Accounts => rsx! { pages::accounts::Accounts {} },
+                    Page::Goals => rsx! { pages::goals::Goals {} },
+                    Page::Suggestions => rsx! { pages::suggestions::Suggestions {} },
+                    Page::Settings => rsx! { pages::settings::Settings {} },
+                }
+            }
+            TxEditor {}
+            ConfirmDialog {}
+            ToastHost {}
+        }
+    }
+}

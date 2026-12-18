@@ -1,0 +1,19 @@
+[package]
+name = "runway"
+description = "Runway: personal budget and spending tracker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "runway_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+finance-core.workspace = true
