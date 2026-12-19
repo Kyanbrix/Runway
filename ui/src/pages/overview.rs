@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use finance_core::{
     PESO,
     GoalState, HEALTHY_UTILIZATION, MonthSummary, MonthTiming, Pace, TxKind, YearMonth,
-    card_statuses, generate_insights, goal_statuses, pace_sentence, savings_statuses,
+    card_statuses, debit_statuses, generate_insights, goal_statuses, pace_sentence, savings_statuses,
 };
 
 use crate::components::charts::{ChartCard, DailyBars, PaceLine, Part, SegmentedBar, slot_class};
@@ -305,11 +305,20 @@ fn Hero(summary: MonthSummary) -> Element {
                 (
                     "Left to spend today".to_string(),
                     cur.format_whole(left),
-                    format!(
-                        "Daily allowance {} for the {} days still to go",
-                        cur.format_whole(s.daily_allowance()),
-                        s.days_left()
-                    ),
+                    if s.upcoming_total() > 0 {
+                        format!(
+                            "Daily allowance {} for the {} days still to go, after setting aside {} for subscriptions due later",
+                            cur.format_whole(s.daily_allowance()),
+                            s.days_left(),
+                            cur.format_whole(s.upcoming_total())
+                        )
+                    } else {
+                        format!(
+                            "Daily allowance {} for the {} days still to go",
+                            cur.format_whole(s.daily_allowance()),
+                            s.days_left()
+                        )
+                    },
                     false,
                 )
             } else {
@@ -406,6 +415,7 @@ fn MoneyPanel() -> Element {
     let data = store.data.read();
     let mut cards = card_statuses(&data, today, now);
     let savings = savings_statuses(&data, now);
+    let debits = debit_statuses(&data, today, now);
     let goals: Vec<_> = goal_statuses(&data, today, now)
         .into_iter()
         .filter(|g| g.state != GoalState::Reached)
@@ -416,19 +426,19 @@ fn MoneyPanel() -> Element {
     // Most urgent bill first.
     cards.sort_by_key(|c| (c.overdue.is_none(), c.amount_due == 0, c.days_until_due));
     let saved: i64 = savings.iter().map(|a| a.balance).sum();
-    let nothing = cards.is_empty() && savings.is_empty() && goals.is_empty();
+    let nothing = cards.is_empty() && savings.is_empty() && goals.is_empty() && debits.is_empty();
 
     rsx! {
         section { class: "panel money-panel",
             header { class: "panel-head",
-                h2 { class: "panel-title", "Cards & goals" }
+                h2 { class: "panel-title", "Your money" }
                 if !nothing {
                     button { class: "btn link", onclick: move |_| store.go(Page::Accounts), "Manage" }
                 }
             }
             if nothing {
                 div { class: "empty",
-                    p { "Pay with credit cards or saving for something? Add them to see due dates and progress here." }
+                    p { "Add your debit and credit cards to see what you have, what's due and your progress here." }
                     div { class: "button-row",
                         button { class: "btn ghost small", onclick: move |_| store.go(Page::Accounts), "Add a card" }
                         button { class: "btn ghost small", onclick: move |_| store.go(Page::Goals), "Create a goal" }
@@ -436,6 +446,22 @@ fn MoneyPanel() -> Element {
                 }
             } else {
                 div { class: "money-rows",
+                    for a in debits {
+                        button {
+                            key: "debit-{a.account_id}",
+                            class: "money-row",
+                            onclick: move |_| store.go(Page::Accounts),
+                            span { class: "money-name", Svg { icon: Icon::Wallet, size: 16 } "{a.name}" }
+                            span { class: if a.balance < 0 { "money-amount negative" } else { "money-amount" },
+                                if a.balance < 0 { "−{cur.format_whole(-a.balance)}" } else { "{cur.format_whole(a.balance)}" }
+                            }
+                            if let Some(next) = a.next_payday.filter(|_| a.payday_amount > 0) {
+                                span { class: "money-meta", "Payday {next.format(\"%b %-d\")}" }
+                            } else {
+                                span { class: "money-meta", "Available to spend" }
+                            }
+                        }
+                    }
                     for c in cards {
                         {
                             let (meta_class, meta) = if let Some((date, unpaid)) = c.overdue {
