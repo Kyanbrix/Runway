@@ -71,9 +71,13 @@ pub struct MonthSummary {
     pub taken_from_savings: i64,
     /// Paid off credit cards this month (not spending).
     pub card_payments: i64,
-    /// Large one-off payments (rent, tuition…) per day. They're counted on the
-    /// day they're paid instead of being spread across the month.
+    /// Fixed payments per day: large one-offs (rent, tuition…) and subscription
+    /// charges. They're counted on the day they're paid instead of being spread
+    /// across the month, and left out of day-to-day spending.
     pub large_daily: Vec<i64>,
+    /// Subscription charges still to come this month, per day. The plan sets
+    /// them aside before they arrive.
+    pub upcoming_daily: Vec<i64>,
 }
 
 impl MonthSummary {
@@ -88,6 +92,10 @@ impl MonthSummary {
 
         let mut daily = vec![0i64; month.days() as usize];
         let mut large_daily = vec![0i64; month.days() as usize];
+        let mut upcoming_daily = vec![0i64; month.days() as usize];
+        for c in data.upcoming_charges(month, today) {
+            upcoming_daily[(c.date.day() - 1) as usize] += c.amount;
+        }
         let salary = data.settings.salary;
         let month_income: i64 = salary
             + data
@@ -127,7 +135,7 @@ impl MonthSummary {
                         card_spent += tx.amount;
                     }
                     daily[(tx.date.day() - 1) as usize] += tx.amount;
-                    if is_large(tx.amount, plan) {
+                    if tx.subscription.is_some() || is_large(tx.amount, plan) {
                         large_daily[(tx.date.day() - 1) as usize] += tx.amount;
                     }
                     if let Some(c) = by_category
@@ -170,6 +178,7 @@ impl MonthSummary {
             taken_from_savings,
             card_payments,
             large_daily,
+            upcoming_daily,
         }
     }
 
@@ -237,15 +246,21 @@ impl MonthSummary {
         }
     }
 
-    /// Even daily share of what's left, worked out from the start of today so it
-    /// doesn't shift as you log today's purchases.
+    /// Subscription charges still to come this month.
+    pub fn upcoming_total(&self) -> i64 {
+        self.upcoming_daily.iter().sum()
+    }
+
+    /// Even daily share of what's left once upcoming subscriptions are set
+    /// aside, worked out from the start of today so it doesn't shift as you log
+    /// today's purchases.
     pub fn daily_allowance(&self) -> i64 {
         let left = self.days_left() as i64;
         if left == 0 {
             return 0;
         }
         let before_today = self.spent - self.spent_today();
-        ((self.spendable() - before_today).max(0)) / left
+        ((self.spendable() - before_today - self.upcoming_total()).max(0)) / left
     }
 
     /// What can still be spent today while staying on plan (negative = over).
@@ -258,16 +273,17 @@ impl MonthSummary {
         self.large_daily.iter().sum()
     }
 
-    /// Where spending "should" be at the end of each day: large one-offs when
-    /// they were paid, plus the rest of the plan spread evenly.
+    /// Where spending "should" be at the end of each day: fixed payments on the
+    /// day they're (or will be) paid, plus the rest of the plan spread evenly.
     pub fn even_pace(&self) -> Vec<i64> {
         let days = self.days() as i64;
-        let spread = (self.spendable() - self.large_spent()).max(0);
-        let mut large = 0;
+        let spread = (self.spendable() - self.large_spent() - self.upcoming_total()).max(0);
+        let mut fixed = 0;
         (1..=days)
             .map(|d| {
-                large += self.large_daily[(d - 1) as usize];
-                large + spread * d / days
+                let i = (d - 1) as usize;
+                fixed += self.large_daily[i] + self.upcoming_daily[i];
+                fixed + spread * d / days
             })
             .collect()
     }
@@ -301,13 +317,13 @@ impl MonthSummary {
 
     /// What the plan allows per day once large one-offs are paid.
     pub fn planned_daily(&self) -> i64 {
-        (self.spendable() - self.large_spent()).max(0) / self.days().max(1) as i64
+        (self.spendable() - self.large_spent() - self.upcoming_total()).max(0) / self.days().max(1) as i64
     }
 
     /// Month-end spending if day-to-day spending continues at its current rate.
     pub fn projected_spend(&self) -> i64 {
         let remaining_days = (self.days() - self.elapsed_days()) as i64;
-        self.spent + self.average_daily() * remaining_days
+        self.spent + self.average_daily() * remaining_days + self.upcoming_total()
     }
 
     pub fn pace(&self) -> Pace {
@@ -442,6 +458,7 @@ mod tests {
                 note: String::new(),
                 account: None,
                 goal: None,
+                debit: None,
             })
             .unwrap();
         }
