@@ -17,3 +17,5 @@ tauri = { version = "2.13", features = [] }
 serde.workspace = true
 serde_json.workspace = true
 finance-core.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+dotenvy = "0.15"
