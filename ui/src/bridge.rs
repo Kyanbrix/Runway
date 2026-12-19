@@ -3,6 +3,7 @@
 
 use chrono::NaiveDate;
 use finance_core::AppData;
+use finance_core::auth::User;
 use wasm_bindgen::prelude::*;
 
 const STORAGE_KEY: &str = "runway-data";
@@ -78,25 +79,7 @@ pub async fn data_location() -> String {
     }
 }
 
-/// Whether the desktop shell has an AI key, and which model it uses.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-pub struct AiStatus {
-    pub configured: bool,
-    pub model: String,
-    pub key_file: String,
-}
-
-/// `None` outside the desktop app: AI calls need the shell, which holds the key.
-pub async fn ai_status() -> Option<AiStatus> {
-    if !in_tauri() {
-        return None;
-    }
-    let value = invoke("ai_status", JsValue::NULL).await.ok()?;
-    let json = js_sys::JSON::stringify(&value).ok()?.as_string()?;
-    serde_json::from_str(&json).ok()
-}
-
-/// Sends a request body to the AI service and returns its raw reply.
+/// Sends a request body to the AI service (through Runway's server) and returns its raw reply.
 pub async fn ai_review(body: &str) -> Result<String, String> {
     let args = js_sys::Object::new();
     js_sys::Reflect::set(&args, &JsValue::from_str("body"), &JsValue::from_str(body)).map_err(js_error)?;
@@ -116,22 +99,71 @@ async fn call<T: serde::de::DeserializeOwned>(cmd: &str, args: serde_json::Value
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 
-/// Saves the OpenAI key on this device (an empty key removes it).
-pub async fn set_ai_key(key: &str) -> Result<(), String> {
-    call("set_ai_key", serde_json::json!({ "key": key })).await
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct AuthStatus {
+    pub signed_in: bool,
+    pub user: Option<User>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-pub struct SyncStatus {
-    pub on: bool,
-    /// The sync database's host, when sync is on.
-    pub host: Option<String>,
+pub struct AuthResult {
+    pub user: User,
+    /// Another account's data was on this device and has been removed.
+    pub wiped: bool,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct SyncCheck {
-    /// Another device already stored data there.
-    pub has_data: bool,
+/// `None` outside the desktop or phone app (the browser preview has no accounts).
+pub async fn auth_status() -> Option<AuthStatus> {
+    if !in_tauri() {
+        return None;
+    }
+    call("auth_status", serde_json::json!({})).await.ok()
+}
+
+pub async fn auth_sign_in(email: &str, password: &str) -> Result<AuthResult, String> {
+    call("auth_sign_in", serde_json::json!({ "email": email, "password": password })).await
+}
+
+pub async fn auth_sign_up(email: &str, password: &str, name: &str) -> Result<(), String> {
+    call("auth_sign_up", serde_json::json!({ "email": email, "password": password, "name": name })).await
+}
+
+/// Emails a reset link; opening it on this device sets `new_password` and
+/// signs in. `Ok(None)` on Android, like `auth_oauth`.
+pub async fn auth_reset_link(email: &str, new_password: &str) -> Result<Option<AuthResult>, String> {
+    call("auth_reset_link", serde_json::json!({ "email": email, "newPassword": new_password })).await
+}
+
+/// `Ok(None)` on Android: the browser comes back through the app link
+/// (see `on_auth_callback`).
+pub async fn auth_oauth(provider: &str) -> Result<Option<AuthResult>, String> {
+    call("auth_oauth", serde_json::json!({ "provider": provider })).await
+}
+
+pub async fn auth_oauth_finish(url: &str) -> Result<AuthResult, String> {
+    call("auth_oauth_finish", serde_json::json!({ "url": url })).await
+}
+
+pub async fn auth_oauth_cancel() {
+    let _ = call::<()>("auth_oauth_cancel", serde_json::json!({})).await;
+}
+
+pub async fn auth_sign_out() -> Result<(), String> {
+    call("auth_sign_out", serde_json::json!({})).await
+}
+
+/// Calls `f` with the sign-in link when the Android app is opened by one
+/// (`MainActivity.kt` calls `window.runwayAuthCallback(url)`).
+pub fn on_auth_callback(f: impl FnMut(String) + 'static) {
+    let mut f = f;
+    let closure = Closure::<dyn FnMut(JsValue)>::new(move |url: JsValue| {
+        if let Some(url) = url.as_string() {
+            f(url);
+        }
+    });
+    let _ = js_sys::Reflect::set(&window(), &JsValue::from_str("runwayAuthCallback"), closure.as_ref());
+    // Lives as long as the page.
+    closure.forget();
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -139,27 +171,6 @@ pub struct SyncRead {
     pub data: Option<String>,
     pub rev: Option<i64>,
     pub base: Option<String>,
-}
-
-/// `None` outside the desktop or phone app.
-pub async fn sync_status() -> Option<SyncStatus> {
-    if !in_tauri() {
-        return None;
-    }
-    call("sync_status", serde_json::json!({})).await.ok()
-}
-
-/// Checks the connection string and passphrase without turning sync on.
-pub async fn sync_check(url: &str, passphrase: &str) -> Result<SyncCheck, String> {
-    call("sync_check", serde_json::json!({ "url": url, "passphrase": passphrase })).await
-}
-
-pub async fn sync_enable(url: &str, passphrase: &str) -> Result<(), String> {
-    call("sync_enable", serde_json::json!({ "url": url, "passphrase": passphrase })).await
-}
-
-pub async fn sync_disable() -> Result<(), String> {
-    call("sync_disable", serde_json::json!({})).await
 }
 
 pub async fn sync_read() -> Result<SyncRead, String> {
@@ -188,6 +199,44 @@ pub fn page_active() -> bool {
     let Some(doc) = window().document() else { return false };
     let hidden = js_sys::Reflect::get(&doc, &JsValue::from_str("hidden")).ok().and_then(|v| v.as_bool());
     hidden != Some(true) && doc.has_focus().unwrap_or(true)
+}
+
+/// The local date and time now.
+pub fn now() -> chrono::NaiveDateTime {
+    let d = js_sys::Date::new_0();
+    today()
+        .and_hms_opt(d.get_hours(), d.get_minutes(), d.get_seconds())
+        .unwrap_or_else(|| today().and_hms_opt(0, 0, 0).unwrap_or_default())
+}
+
+/// Whether this device can show subscription reminders (the phone app).
+pub async fn reminders_available() -> bool {
+    in_tauri() && call::<bool>("reminders_available", serde_json::json!({})).await.unwrap_or(false)
+}
+
+/// Replaces the scheduled subscription reminders. `Ok(false)` when the user
+/// hasn't allowed notifications.
+pub async fn reminders_schedule(reminders: &[finance_core::subscriptions::Reminder]) -> Result<bool, String> {
+    call("reminders_schedule", serde_json::json!({ "reminders": reminders })).await
+}
+
+/// Tapping a reminder asks for a page (`subscriptions`). A tap that started
+/// the app may arrive before this is installed; it waits in `__runwayOpenPage`.
+pub fn on_open_page(f: impl FnMut(String) + 'static) {
+    let mut f = f;
+    let pending = js_sys::Reflect::get(&window(), &JsValue::from_str("__runwayOpenPage")).ok().and_then(|v| v.as_string());
+    let closure = Closure::<dyn FnMut(JsValue)>::new(move |page: JsValue| {
+        if let Some(page) = page.as_string() {
+            let _ = js_sys::Reflect::set(&window(), &JsValue::from_str("__runwayOpenPage"), &JsValue::NULL);
+            f(page);
+        }
+    });
+    let _ = js_sys::Reflect::set(&window(), &JsValue::from_str("runwayOpenPage"), closure.as_ref());
+    if let Some(page) = pending {
+        let _ = closure.as_ref().unchecked_ref::<js_sys::Function>().call1(&JsValue::NULL, &JsValue::from_str(&page));
+    }
+    // Lives as long as the page.
+    closure.forget();
 }
 
 /// Today's date in the user's local time zone.

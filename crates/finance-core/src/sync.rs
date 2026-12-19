@@ -164,7 +164,6 @@ pub fn merge(base: Option<&AppData>, local: &AppData, remote: &AppData) -> AppDa
         goals: merge_list(b.map(|x| x.goals.as_slice()), &local.goals, &remote.goals),
         subscriptions: merge_list(b.map(|x| x.subscriptions.as_slice()), &local.subscriptions, &remote.subscriptions),
         debit_accounts: merge_list(b.map(|x| x.debit_accounts.as_slice()), &local.debit_accounts, &remote.debit_accounts),
-        ai_review: merge_value(b.map(|x| &x.ai_review), &local.ai_review, &remote.ai_review),
         next_id: next,
     };
 

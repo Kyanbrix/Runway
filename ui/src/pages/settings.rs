@@ -99,13 +99,35 @@ pub fn Settings() -> Element {
                 }
             }
 
-            SyncSection {}
-            AiKeySection {}
+            if (store.reminders_available)() {
+                section { class: "panel settings-group",
+                    h2 { class: "panel-title", "Reminders" }
+                    label { class: "check",
+                        input {
+                            r#type: "checkbox",
+                            checked: settings.sub_reminders,
+                            onchange: move |e| store.update(|d| d.settings.sub_reminders = e.checked()),
+                        }
+                        span {
+                            "Remind me 3 days before a subscription renews"
+                            span { class: "field-hint block", "A notification at 9:00 AM, with time to cancel what you don't need." }
+                        }
+                    }
+                    if (store.reminders_blocked)() && settings.sub_reminders {
+                        p { class: "inline-alert warning",
+                            Svg { icon: Icon::Alert, size: 16 }
+                            "Notifications are off for Runway. Turn them on in your phone's Settings, under Apps, Runway, Notifications."
+                        }
+                    }
+                }
+            }
+
+            AccountSection {}
 
             section { class: "panel settings-group",
                 h2 { class: "panel-title", "Your data" }
                 p { class: "muted",
-                    "Everything is saved on this device. With sync on, an encrypted copy also goes to your own database. Only AI reviews send figures to OpenAI, and only when you ask for one."
+                    "Everything is saved on this device and synced to your Runway account. Only AI reviews send figures to OpenAI, and only when you ask for one."
                 }
                 p { class: "data-path",
                     match &*location.read() {
@@ -141,266 +163,49 @@ pub fn Settings() -> Element {
     }
 }
 
-/// Sync details waiting for "use theirs or combine" because both sides have data.
-#[derive(Clone, PartialEq)]
-struct PendingLink {
-    url: String,
-    passphrase: String,
-}
-
 #[component]
-fn SyncSection() -> Element {
+fn AccountSection() -> Element {
     let store = use_store();
-    let status = (store.sync)();
-    let mut url = use_signal(String::new);
-    let mut passphrase = use_signal(String::new);
-    let mut repeat = use_signal(String::new);
-    let mut error = use_signal(|| None::<String>);
-    let mut pending = use_signal(|| None::<PendingLink>);
-    let mut working = use_signal(|| false);
+    let auth = (store.auth)();
     let sync_error = (store.sync_error)();
-
-    // Turns sync on. `use_shared`: start from the synced data instead of this device's.
-    let enable = move |link: PendingLink, use_shared: bool| {
-        spawn(async move {
-            working.set(true);
-            let result = async {
-                bridge::sync_enable(&link.url, &link.passphrase).await?;
-                let mut sync = store.sync;
-                sync.set(bridge::sync_status().await);
-                if use_shared {
-                    let shared = bridge::sync_read().await?;
-                    let data = shared
-                        .data
-                        .as_deref()
-                        .and_then(|t| serde_json::from_str::<finance_core::AppData>(t).ok())
-                        .ok_or_else(|| "The synced data couldn't be read.".to_string())?;
-                    store.replace(data.normalize());
-                } else {
-                    store.sync_now();
-                }
-                Ok::<_, String>(())
-            }
-            .await;
-            match result {
-                Ok(()) => {
-                    pending.set(None);
-                    passphrase.set(String::new());
-                    repeat.set(String::new());
-                    url.set(String::new());
-                    store.notify("Sync is on. Turn it on with the same details on your other device.", None);
-                }
-                Err(e) => {
-                    pending.set(None);
-                    error.set(Some(e));
-                }
-            }
-            working.set(false);
-        });
-    };
-
-    let start = move |e: FormEvent| {
-        e.prevent_default();
-        error.set(None);
-        let link = PendingLink { url: url().trim().to_string(), passphrase: passphrase() };
-        if link.url.is_empty() {
-            return error.set(Some("Paste the connection string from Neon.".into()));
-        }
-        if link.passphrase != repeat() {
-            return error.set(Some("The two passphrases don't match.".into()));
-        }
-        spawn(async move {
-            working.set(true);
-            let check = bridge::sync_check(&link.url, &link.passphrase).await;
-            working.set(false);
-            match check {
-                Err(e) => error.set(Some(e)),
-                Ok(check) => {
-                    let d = store.data.peek();
-                    let has_own = !d.transactions.is_empty() || !d.cards.is_empty() || !d.debit_accounts.is_empty();
-                    drop(d);
-                    match (check.has_data, has_own) {
-                        (true, true) => pending.set(Some(link)),
-                        (true, false) => enable(link, true),
-                        (false, _) => enable(link, false),
-                    }
-                }
-            }
-        });
-    };
-
-    let turn_off = move |_| {
-        spawn(async move {
-            match bridge::sync_disable().await {
-                Ok(()) => {
-                    let mut sync = store.sync;
-                    sync.set(bridge::sync_status().await);
-                    let mut e = store.sync_error;
-                    e.set(None);
-                    store.notify("Sync is off on this device. The synced copy stays in your database.", None);
-                }
-                Err(e) => error.set(Some(e)),
-            }
-        });
-    };
-
     rsx! {
         section { class: "panel settings-group",
-            h2 { class: "panel-title", "Sync between devices" }
-            match status.clone() {
-                None => rsx! {
-                    p { class: "muted", "Sync works in the desktop and phone apps." }
-                },
-                Some(bridge::SyncStatus { on: true, host }) => rsx! {
-                    p { class: "muted",
-                        "On. Runway keeps an encrypted copy in your database"
-                        if let Some(host) = host { " at " code { "{host}" } }
-                        " and merges changes from each device, even ones made offline. It checks for changes whenever you open the app."
-                    }
-                    if let Some(msg) = sync_error {
-                        p { class: "form-error", role: "alert", Svg { icon: Icon::Alert, size: 16 } "Couldn't sync: {msg} Your changes are saved on this device." }
-                    }
-                    div { class: "button-row",
-                        button { class: "btn ghost", onclick: move |_| store.sync_now(), "Sync now" }
-                        button { class: "btn ghost danger-text", onclick: turn_off, "Turn off sync" }
-                    }
-                },
-                Some(_) => rsx! {
-                    p { class: "muted",
-                        "Keep the same data on your phone and computer. Runway stores an encrypted copy in your own Neon database, and only your passphrase can unlock it, so Neon never sees your finances."
-                    }
-                    if let Some(link) = pending() {
-                        div { class: "sync-choice", role: "group", "aria-label": "Database already has data",
-                            p { strong { "Your database already has Runway data from another device." } " This device has data too. What should Runway do?" }
-                            div { class: "button-row",
-                                button { class: "btn primary", disabled: working(), onclick: {
-                                    let link = link.clone();
-                                    move |_| enable(link.clone(), false)
-                                }, "Combine both" }
-                                button { class: "btn ghost", disabled: working(), onclick: {
-                                    let link = link.clone();
-                                    move |_| enable(link.clone(), true)
-                                }, "Use only the synced data" }
-                                button { class: "btn ghost", onclick: move |_| pending.set(None), "Cancel" }
-                            }
-                            p { class: "field-hint", "Combine keeps everything from both. Using only the synced data replaces what's on this device." }
+            h2 { class: "panel-title", "Account" }
+            match auth.and_then(|a| a.user) {
+                None => rsx! { p { class: "muted", "Accounts work in the desktop and phone apps." } },
+                Some(user) => {
+                    let who = user.name.clone().or(user.email.clone()).unwrap_or_else(|| "your account".into());
+                    let with = match user.provider.as_str() {
+                        "google" => "Google",
+                        "facebook" => "Facebook",
+                        "discord" => "Discord",
+                        _ => "email",
+                    };
+                    rsx! {
+                        p { "Signed in as " strong { "{who}" } " with {with}." }
+                        if let Some(email) = user.email.filter(|e| Some(e) != user.name.as_ref()) {
+                            p { class: "muted", "{email}" }
                         }
-                    } else {
-                        form { class: "sync-form", onsubmit: start,
-                            label { class: "field",
-                                span { class: "field-label", "Neon connection string" }
-                                input {
-                                    r#type: "password",
-                                    autocomplete: "off",
-                                    spellcheck: "false",
-                                    placeholder: "postgresql://…",
-                                    value: "{url}",
-                                    oninput: move |e| { url.set(e.value()); error.set(None); },
-                                }
-                                span { class: "field-hint", "In your Neon project, choose Connect and copy the connection string." }
-                            }
-                            label { class: "field",
-                                span { class: "field-label", "Passphrase" }
-                                input {
-                                    r#type: "password",
-                                    autocomplete: "new-password",
-                                    value: "{passphrase}",
-                                    oninput: move |e| { passphrase.set(e.value()); error.set(None); },
-                                }
-                                span { class: "field-hint", "At least 8 characters. Use the same one on every device. If it's forgotten, the synced copy can't be opened, but each device keeps its own data." }
-                            }
-                            label { class: "field",
-                                span { class: "field-label", "Repeat passphrase" }
-                                input {
-                                    r#type: "password",
-                                    autocomplete: "new-password",
-                                    value: "{repeat}",
-                                    oninput: move |e| { repeat.set(e.value()); error.set(None); },
-                                }
-                            }
-                            if let Some(msg) = error() {
-                                p { class: "form-error", role: "alert", Svg { icon: Icon::Alert, size: 16 } "{msg}" }
-                            }
-                            div { class: "button-row",
-                                button {
-                                    r#type: "submit",
-                                    class: "btn primary",
-                                    disabled: working() || url().trim().is_empty() || passphrase().is_empty(),
-                                    if working() { "Connecting…" } else { "Turn on sync" }
-                                }
-                            }
-                        }
-                    }
-                },
-            }
-        }
-    }
-}
-
-#[component]
-fn AiKeySection() -> Element {
-    let store = use_store();
-    let mut status = store.ai_status;
-    use_hook(move || {
-        spawn(async move {
-            if status.peek().is_none() {
-                status.set(bridge::ai_status().await);
-            }
-        })
-    });
-    let mut key = use_signal(String::new);
-    let mut error = use_signal(|| None::<String>);
-    let save = move |remove: bool| {
-        spawn(async move {
-            let value = if remove { String::new() } else { key() };
-            match bridge::set_ai_key(&value).await {
-                Ok(()) => {
-                    key.set(String::new());
-                    error.set(None);
-                    status.set(bridge::ai_status().await);
-                    store.notify(if remove { "AI key removed from this device." } else { "AI key saved on this device." }, None);
-                }
-                Err(e) => error.set(Some(e)),
-            }
-        });
-    };
-    let current = status();
-    rsx! {
-        section { class: "panel settings-group",
-            h2 { class: "panel-title", "AI review" }
-            match current {
-                None => rsx! { p { class: "muted", "AI review works in the desktop and phone apps." } },
-                Some(s) => rsx! {
-                    p { class: "muted",
-                        if s.configured {
-                            "On, using {s.model}. Ask for a review on the Suggestions page."
+                        if let Some(msg) = sync_error {
+                            p { class: "form-error", role: "alert", Svg { icon: Icon::Alert, size: 16 } "Couldn't sync: {msg} Your changes are saved on this device." }
                         } else {
-                            "Paste an OpenAI API key to get AI reviews on the Suggestions page. It's stored only on this device and isn't synced."
+                            p { class: "muted", "Synced across your devices. Runway checks for changes whenever you open it." }
                         }
-                    }
-                    form {
-                        class: "key-row",
-                        onsubmit: move |e| { e.prevent_default(); save(false); },
-                        label { class: "field grow",
-                            span { class: "field-label", if s.configured { "Replace API key" } else { "OpenAI API key" } }
-                            input {
-                                r#type: "password",
-                                autocomplete: "off",
-                                spellcheck: "false",
-                                placeholder: "sk-...",
-                                value: "{key}",
-                                oninput: move |e| { key.set(e.value()); error.set(None); },
+                        div { class: "button-row",
+                            button { class: "btn ghost", onclick: move |_| store.sync_now(), "Sync now" }
+                            button {
+                                class: "btn ghost danger-text",
+                                onclick: move |_| store.ask(
+                                    "Sign out?",
+                                    "Runway removes your data from this device. It stays in your account.",
+                                    "Sign out",
+                                    ConfirmAction::SignOut,
+                                ),
+                                "Sign out"
                             }
                         }
-                        button { r#type: "submit", class: "btn primary", disabled: key().trim().is_empty(), "Save key" }
-                        if s.configured {
-                            button { r#type: "button", class: "btn ghost danger-text", onclick: move |_| save(true), "Remove" }
-                        }
                     }
-                    if let Some(msg) = error() {
-                        p { class: "form-error", role: "alert", Svg { icon: Icon::Alert, size: 16 } "{msg}" }
-                    }
-                },
+                }
             }
         }
     }

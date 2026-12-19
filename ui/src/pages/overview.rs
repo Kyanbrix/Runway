@@ -212,7 +212,7 @@ pub fn Overview() -> Element {
                 section { class: "panel suggestions-preview",
                     header { class: "panel-head",
                         h2 { class: "panel-title", "Suggestions" }
-                        button { class: "btn link", onclick: move |_| store.go(Page::Suggestions), "See all" }
+                        button { class: "btn link", onclick: move |_| store.go(Page::Assistant), "Ask the AI" }
                     }
                     div { class: "insight-list",
                         {insights.iter().take(3).enumerate().map(|(i, ins)| rsx! { InsightItem { key: "{i}", insight: ins.clone() } })}

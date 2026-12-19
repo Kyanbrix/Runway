@@ -1,55 +1,29 @@
 //! Tauri shell for Runway. The UI is the Dioxus app in `../ui`; this side owns
-//! the window, saving data to the user's app-data folder, and calls to the AI
-//! service and the sync database (so keys never reach the web view).
+//! the window, saving data to the user's app-data folder, signing in, and calls
+//! to Runway's Supabase project (so tokens never reach the web view).
 
-mod cloud;
+mod auth;
+mod files;
+mod oauth;
+mod reminders;
+mod supabase;
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
-use finance_core::{ai, persist};
+use finance_core::auth::{Session, User};
+use finance_core::persist;
 use serde::Serialize;
 use tauri::Manager;
 
-/// File in the app-data folder holding `OPENAI_API_KEY=...` (and optionally
-/// `OPENAI_MODEL=...`) for the installed app.
-const AI_KEY_FILE: &str = "openai.env";
-const OPENAI_URL: &str = "https://api.openai.com/v1/responses";
-/// This device's link to the synced copy: connection string and key (not synced).
-const SYNC_LINK_FILE: &str = "sync-link.json";
-/// The last shared version this device saw, for merging.
-const SYNC_BASE_FILE: &str = "sync-base.json";
+use files::{remove_if_present, write_private};
+
+/// Files from earlier versions: the Neon sync link and the on-device OpenAI key.
+const OLD_FILES: [&str; 2] = ["sync-link.json", "openai.env"];
 
 fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map_err(|e| format!("Couldn't find the app data folder: {e}"))
-}
-
-/// Replaces a file in the app-data folder in one step, readable only by this
-/// user (it may hold a key).
-fn write_private(dir: &Path, name: &str, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{name}.tmp"));
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-        }
-        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
-    std::fs::rename(&tmp, dir.join(name)).map_err(|e| e.to_string())
-}
-
-fn remove_if_present(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-        _ => Ok(()),
-    }
 }
 
 /// Returns the saved data as JSON, or `None` on first run.
@@ -75,148 +49,143 @@ fn data_location(app: tauri::AppHandle) -> Result<String, String> {
     Ok(persist::data_path(&data_dir(&app)?).display().to_string())
 }
 
-/// A setting from the environment (a `.env` in the working folder during
-/// development) or else from `openai.env` in the app-data folder.
-fn ai_setting(app: &tauri::AppHandle, name: &str) -> Option<String> {
-    if let Some(v) = std::env::var(name).ok().filter(|v| !v.trim().is_empty()) {
-        return Some(v.trim().to_string());
-    }
-    let path = data_dir(app).ok()?.join(AI_KEY_FILE);
-    dotenvy::from_path_iter(path)
-        .ok()?
-        .flatten()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+#[derive(Serialize)]
+struct AuthStatus {
+    signed_in: bool,
+    user: Option<User>,
+}
+
+/// Who is signed in on this device. No network: works offline.
+#[tauri::command]
+fn auth_status(app: tauri::AppHandle) -> AuthStatus {
+    let user = data_dir(&app).ok().and_then(|d| auth::load(&d)).map(|s| s.user);
+    AuthStatus { signed_in: user.is_some(), user }
 }
 
 #[derive(Serialize)]
-struct AiStatus {
-    configured: bool,
-    model: String,
-    key_file: String,
+struct AuthResult {
+    user: User,
+    /// Another account's data was on this device and has been removed.
+    wiped: bool,
+}
+
+/// Claims this device's data for the new session's account, then keeps the
+/// session. In that order: if claiming fails, no session is left behind that
+/// could sync another account's data into this one.
+fn signed_in(app: &tauri::AppHandle, session: Session) -> Result<AuthResult, String> {
+    let dir = data_dir(app)?;
+    let wiped = auth::claim(&dir, &session.user.id)?;
+    auth::save(&dir, &session)?;
+    Ok(AuthResult { user: session.user, wiped })
+}
+
+fn email_of(email: &str) -> Result<String, String> {
+    let email = email.trim().to_lowercase();
+    if email.contains('@') { Ok(email) } else { Err("Enter your email address.".into()) }
 }
 
 #[tauri::command]
-fn ai_status(app: tauri::AppHandle) -> AiStatus {
-    AiStatus {
-        configured: ai_setting(&app, "OPENAI_API_KEY").is_some(),
-        model: ai_setting(&app, "OPENAI_MODEL").unwrap_or_else(|| ai::DEFAULT_MODEL.to_string()),
-        key_file: data_dir(&app).map(|d| d.join(AI_KEY_FILE).display().to_string()).unwrap_or_default(),
+async fn auth_sign_in(app: tauri::AppHandle, email: String, password: String) -> Result<AuthResult, String> {
+    let session = supabase::sign_in_password(&email_of(&email)?, &password).await?;
+    signed_in(&app, session)
+}
+
+/// Creates an account; Supabase emails a confirmation link, then the user signs in.
+#[tauri::command]
+async fn auth_sign_up(email: String, password: String, name: String) -> Result<(), String> {
+    supabase::sign_up(&email_of(&email)?, &password, name.trim()).await
+}
+
+/// Signs in with Google, Facebook or Discord. On desktop this waits for the
+/// browser and returns the result; on Android it returns `None` and the app
+/// link finishes it through `auth_oauth_finish`.
+#[tauri::command]
+async fn auth_oauth(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, oauth::OAuthState>,
+    provider: String,
+) -> Result<Option<AuthResult>, String> {
+    browser_round_trip(app, &state, oauth::Start::Provider(provider), None, oauth::SIGN_IN_WAIT).await
+}
+
+/// Emails a password-reset link. Opening it (on this device) brings the user
+/// back, sets `new_password` and signs in. Same return path as `auth_oauth`.
+#[tauri::command]
+async fn auth_reset_link(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, oauth::OAuthState>,
+    email: String,
+    new_password: String,
+) -> Result<Option<AuthResult>, String> {
+    if new_password.chars().count() < 8 {
+        return Err("Use a longer password (at least 8 characters).".into());
+    }
+    let start = oauth::Start::Recovery { email: email_of(&email)? };
+    browser_round_trip(app, &state, start, Some(new_password), oauth::RESET_WAIT).await
+}
+
+async fn browser_round_trip(
+    app: tauri::AppHandle,
+    state: &oauth::OAuthState,
+    start: oauth::Start,
+    new_password: Option<String>,
+    wait: std::time::Duration,
+) -> Result<Option<AuthResult>, String> {
+    #[cfg(desktop)]
+    {
+        let session = oauth::run(&app, state, start, wait).await?;
+        if let Some(password) = new_password {
+            supabase::set_password(&session, &password).await?;
+        }
+        signed_in(&app, session).map(Some)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = wait;
+        oauth::start(&app, state, start, new_password).await?;
+        Ok(None)
     }
 }
 
-/// Sends a request body built by `finance_core::ai::request_body` and returns
-/// the service's raw reply (errors included) for `ai::parse_response`.
 #[tauri::command]
-async fn ai_review(app: tauri::AppHandle, body: String) -> Result<String, String> {
-    let key = ai_setting(&app, "OPENAI_API_KEY")
-        .ok_or_else(|| format!("No OpenAI API key found. Add OPENAI_API_KEY to {AI_KEY_FILE} in the app data folder."))?;
-    let mut body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    if let Some(model) = ai_setting(&app, "OPENAI_MODEL") {
-        body["model"] = model.into();
+async fn auth_oauth_finish(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, oauth::OAuthState>,
+    url: String,
+) -> Result<AuthResult, String> {
+    #[cfg(mobile)]
+    {
+        let session = oauth::finish(&state, &url).await?;
+        signed_in(&app, session)
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(180))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let reply = client
-        .post(OPENAI_URL)
-        .bearer_auth(key)
-        .header("Content-Type", "application/json")
-        .body(body.to_string())
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                "The AI took too long to answer. Try again.".to_string()
-            } else {
-                "Couldn't reach the AI service. Check your internet connection.".to_string()
-            }
-        })?;
-    reply.text().await.map_err(|e| e.to_string())
+    #[cfg(desktop)]
+    {
+        let _ = (app, state, url);
+        Err("Sign-in links are only used on Android.".into())
+    }
 }
 
-/// Saves the OpenAI key (or removes it with an empty key) in the app-data
-/// folder, readable only by this user.
 #[tauri::command]
-fn set_ai_key(app: tauri::AppHandle, key: String) -> Result<(), String> {
+fn auth_oauth_cancel(state: tauri::State<'_, oauth::OAuthState>) {
+    state.cancel();
+}
+
+/// Signs out and removes this account's data from the device (it stays in the account).
+#[tauri::command]
+async fn auth_sign_out(app: tauri::AppHandle) -> Result<(), String> {
     let dir = data_dir(&app)?;
-    let path = dir.join(AI_KEY_FILE);
-    let key = key.trim();
-    if key.is_empty() {
-        return remove_if_present(&path);
+    if let Some(session) = auth::load(&dir) {
+        supabase::sign_out(&session).await;
     }
-    if !key.starts_with("sk-") || key.contains(char::is_whitespace) {
-        return Err("That doesn't look like an OpenAI API key. It starts with sk-.".into());
-    }
-    // Keep any other settings in the file, e.g. OPENAI_MODEL.
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("OPENAI_API_KEY="))
-        .map(str::to_string)
-        .collect();
-    lines.insert(0, format!("OPENAI_API_KEY={key}"));
-    write_private(&dir, AI_KEY_FILE, &(lines.join("\n") + "\n"))
-}
-
-fn sync_link(app: &tauri::AppHandle) -> Option<cloud::Link> {
-    let text = std::fs::read_to_string(data_dir(app).ok()?.join(SYNC_LINK_FILE)).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-fn require_link(app: &tauri::AppHandle) -> Result<cloud::Link, String> {
-    sync_link(app).ok_or_else(|| "Sync is off.".to_string())
-}
-
-#[derive(Serialize)]
-struct SyncStatus {
-    on: bool,
-    /// The database's host, when sync is on.
-    host: Option<String>,
-}
-
-#[tauri::command]
-fn sync_status(app: tauri::AppHandle) -> SyncStatus {
-    let link = sync_link(&app);
-    SyncStatus { on: link.is_some(), host: link.and_then(|l| cloud::host(&l.url)) }
-}
-
-#[derive(Serialize)]
-struct SyncCheck {
-    /// Another device already stored data there.
-    has_data: bool,
-}
-
-/// Checks the connection string and passphrase without turning sync on.
-#[tauri::command]
-async fn sync_check(url: String, passphrase: String) -> Result<SyncCheck, String> {
-    let (_, has_data) = cloud::link(&url, &passphrase).await?;
-    Ok(SyncCheck { has_data })
-}
-
-/// Turns sync on. Forgets the previous base: the first sync decides what's shared.
-#[tauri::command]
-async fn sync_enable(app: tauri::AppHandle, url: String, passphrase: String) -> Result<(), String> {
-    let (link, _) = cloud::link(&url, &passphrase).await?;
-    let dir = data_dir(&app)?;
-    remove_if_present(&dir.join(SYNC_BASE_FILE))?;
-    let json = serde_json::to_string_pretty(&link).map_err(|e| e.to_string())?;
-    write_private(&dir, SYNC_LINK_FILE, &json)
-}
-
-/// Turns sync off on this device. The synced copy stays in the database.
-#[tauri::command]
-fn sync_disable(app: tauri::AppHandle) -> Result<(), String> {
-    let dir = data_dir(&app)?;
-    remove_if_present(&dir.join(SYNC_LINK_FILE))?;
-    remove_if_present(&dir.join(SYNC_BASE_FILE))
+    auth::clear(&dir)?;
+    remove_if_present(&dir.join(auth::OWNER_FILE))?;
+    remove_if_present(&dir.join(auth::BASE_FILE))?;
+    persist::remove_all(&dir)
 }
 
 #[derive(Serialize)]
 struct SyncRead {
-    /// The shared data, if a device has stored any yet.
+    /// The account's data, if a device has stored any yet.
     data: Option<String>,
     /// The revision to write over (see `sync_commit`).
     rev: Option<i64>,
@@ -226,10 +195,11 @@ struct SyncRead {
 
 #[tauri::command]
 async fn sync_read(app: tauri::AppHandle) -> Result<SyncRead, String> {
-    let link = require_link(&app)?;
-    let shared = cloud::read(&link).await?;
-    let base = std::fs::read_to_string(data_dir(&app)?.join(SYNC_BASE_FILE)).ok();
-    Ok(SyncRead { data: shared.data, rev: shared.rev, base })
+    let dir = data_dir(&app)?;
+    let session = auth::current(&dir).await?;
+    let remote = supabase::read_data(&session).await?;
+    let base = std::fs::read_to_string(dir.join(auth::BASE_FILE)).ok();
+    Ok(SyncRead { data: remote.data, rev: remote.rev, base })
 }
 
 /// Records `json` as the new shared version: stores it over revision `rev`
@@ -237,32 +207,78 @@ async fn sync_read(app: tauri::AppHandle) -> Result<SyncRead, String> {
 /// Returns `false`, changing nothing, if another device wrote first.
 #[tauri::command]
 async fn sync_commit(app: tauri::AppHandle, json: String, write_shared: bool, rev: Option<i64>) -> Result<bool, String> {
-    let link = require_link(&app)?;
-    if write_shared && !cloud::write(&link, &json, rev).await? {
+    let dir = data_dir(&app)?;
+    let session = auth::current(&dir).await?;
+    if write_shared && !supabase::write_data(&session, &json, rev).await? {
         return Ok(false);
     }
-    write_private(&data_dir(&app)?, SYNC_BASE_FILE, &json)?;
+    write_private(&dir, auth::BASE_FILE, &json)?;
     Ok(true)
+}
+
+/// Sends a chat request built by `finance_core::ai::chat_request` through
+/// Runway's server and returns the raw reply for `ai::parse_chat_response`.
+#[tauri::command]
+async fn ai_review(app: tauri::AppHandle, body: String) -> Result<String, String> {
+    let session = auth::current(&data_dir(&app)?).await?;
+    supabase::ai_review(&session, &body).await
+}
+
+/// Removes files from earlier versions. A sync base without an owner came
+/// from the old Neon sync and mustn't be merged against.
+fn remove_old_files(app: &tauri::AppHandle) {
+    let Ok(dir) = data_dir(app) else { return };
+    for name in OLD_FILES {
+        let _ = remove_if_present(&dir.join(name));
+    }
+    if !dir.join(auth::OWNER_FILE).exists() {
+        let _ = remove_if_present(&dir.join(auth::BASE_FILE));
+    }
+}
+
+/// Whether this device can remind about subscriptions (the phone app).
+#[tauri::command]
+fn reminders_available() -> bool {
+    cfg!(mobile)
+}
+
+/// Replaces the scheduled subscription reminders. `false` when notifications
+/// aren't allowed (or on desktop). Async so a permission prompt never blocks
+/// the main thread.
+#[tauri::command]
+async fn reminders_schedule(app: tauri::AppHandle, reminders: Vec<reminders::ReminderIn>) -> Result<bool, String> {
+    reminders::schedule(&app, reminders)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // During development the key comes from the project's `.env`.
-    let _ = dotenvy::dotenv();
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(oauth::OAuthState::default())
+        .setup(|app| {
+            remove_old_files(app.handle());
+            #[cfg(mobile)]
+            reminders::route_taps(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             load_data,
             save_data,
             data_location,
-            ai_status,
-            ai_review,
-            set_ai_key,
-            sync_status,
-            sync_check,
-            sync_enable,
-            sync_disable,
+            auth_status,
+            auth_sign_in,
+            auth_sign_up,
+            auth_reset_link,
+            auth_oauth,
+            auth_oauth_finish,
+            auth_oauth_cancel,
+            auth_sign_out,
             sync_read,
-            sync_commit
+            sync_commit,
+            ai_review,
+            reminders_available,
+            reminders_schedule
         ])
         .run(tauri::generate_context!())
         .expect("error while running Runway");
