@@ -4,6 +4,7 @@
 use chrono::NaiveDate;
 
 use crate::accounts::{HEALTHY_UTILIZATION, card_statuses};
+use crate::debit::debit_balance_on;
 use crate::analysis::{MonthSummary, MonthTiming, Pace};
 use crate::goals::{GoalState, goal_statuses, monthly_need};
 use crate::budget::split_income;
@@ -40,6 +41,7 @@ pub enum InsightAction {
     RecordPayment(u64),
     OpenAccounts,
     OpenGoals,
+    OpenSubscriptions,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -357,7 +359,42 @@ pub fn generate(
     // 9. Credit cards and goals (worked out above).
     out.extend(account_insights);
 
-    // 10. Money taken back out of savings.
+    // 10. Debit cards showing less than nothing: something wasn't recorded.
+    if is_current {
+        for a in &data.debit_accounts {
+            let balance = debit_balance_on(data, a, today_date(summary));
+            if balance < 0 {
+                out.push(
+                    Insight::new(
+                        Severity::Warning,
+                        format!("{} shows {} below zero", a.name, money(-balance)),
+                        "More went out than Runway knows came in. Update the balance to match your bank app.",
+                    )
+                    .with(InsightAction::OpenAccounts),
+                );
+            }
+        }
+    }
+
+    // 10. Subscriptions eating a noticeable share of pay.
+    let subs_total = data.subscriptions_monthly_total();
+    if income > 0 && subs_total * 20 >= income {
+        let count = data.subscriptions.iter().filter(|s| !s.paused).count();
+        out.push(
+            Insight::new(
+                Severity::Tip,
+                format!("Subscriptions take {} of your pay", pct(subs_total as f64 / income as f64)),
+                format!(
+                    "{count} subscriptions cost {} a month, {} a year. Pause or cancel the ones you didn't use last month.",
+                    money(subs_total),
+                    money(subs_total * 12)
+                ),
+            )
+            .with(InsightAction::OpenSubscriptions),
+        );
+    }
+
+    // 11. Money taken back out of savings.
     if summary.taken_from_savings > 0 {
         out.push(
             Insight::new(
@@ -369,7 +406,7 @@ pub fn generate(
         );
     }
 
-    // 11. Budgets that don't fit inside the plan.
+    // 12. Budgets that don't fit inside the plan.
     let budgets = summary.total_budgets();
     if budgets > 0 && summary.spendable() > 0 && budgets > summary.spendable() {
         out.push(
@@ -418,6 +455,14 @@ pub fn generate(
     out
 }
 
+/// The current day of a current-month summary (or its first day otherwise).
+fn today_date(summary: &MonthSummary) -> NaiveDate {
+    match summary.timing {
+        MonthTiming::Current { today } => summary.month.day(today),
+        _ => summary.month.first_day(),
+    }
+}
+
 fn when(due: NaiveDate, days: i64) -> String {
     match days {
         0 => "today".to_string(),
@@ -429,6 +474,40 @@ fn when(due: NaiveDate, days: i64) -> String {
 fn card_insights(data: &AppData, summary: &MonthSummary, today: NaiveDate, money: &dyn Fn(i64) -> String) -> Vec<Insight> {
     let mut out = Vec::new();
     let cards = card_statuses(data, today, summary.month);
+
+    // Can the debit cards pay the bills due in the next two weeks? Counts any
+    // payday that lands before the last of those due dates.
+    let due_soon: Vec<_> = cards
+        .iter()
+        .filter(|c| c.overdue.is_some() || (!c.statement_open && c.amount_due > 0 && c.days_until_due <= 14))
+        .collect();
+    let owed_soon: i64 = due_soon
+        .iter()
+        .map(|c| c.overdue.map(|(_, u)| u).unwrap_or(0) + if c.statement_open { 0 } else { c.amount_due })
+        .sum();
+    let last_due = due_soon.iter().map(|c| c.next_due).max().unwrap_or(today);
+    let debit_by_due: i64 = data
+        .debit_accounts
+        .iter()
+        .map(|a| debit_balance_on(data, a, last_due).max(0))
+        .sum();
+    let debit_covers = !data.debit_accounts.is_empty() && owed_soon > 0 && debit_by_due >= owed_soon;
+    if !data.debit_accounts.is_empty() && owed_soon > debit_by_due {
+        out.push(
+            Insight::new(
+                Severity::Warning,
+                "Your debit cards won't cover the card bills due soon",
+                format!(
+                    "{} is due on your credit cards by {}, but your debit cards will hold about {} by then. Pay the biggest bill first, keep new card purchases to essentials, and move money from savings only if you must.",
+                    money(owed_soon),
+                    last_due.format("%b %-d"),
+                    money(debit_by_due)
+                ),
+            )
+            .with(InsightAction::OpenAccounts),
+        );
+    }
+
     for c in &cards {
         let interest = if c.monthly_interest > 0 {
             format!(" Carrying the balance costs about {} a month in interest.", money(c.monthly_interest))
@@ -451,7 +530,14 @@ fn card_insights(data: &AppData, summary: &MonthSummary, today: NaiveDate, money
                 Insight::new(
                     Severity::Warning,
                     format!("{}: {} due {}", c.name, money(c.amount_due), when(c.next_due, c.days_until_due)),
-                    format!("Pay the full statement, not the minimum.{interest}"),
+                    if debit_covers {
+                        format!(
+                            "Pay the full statement, not the minimum. Your debit cards can cover it and still keep {} after all bills due soon.{interest}",
+                            money(debit_by_due - owed_soon)
+                        )
+                    } else {
+                        format!("Pay the full statement, not the minimum.{interest}")
+                    },
                 )
                 .with(InsightAction::RecordPayment(c.card_id)),
             );
@@ -660,6 +746,7 @@ mod tests {
             note: String::new(),
         account: None,
         goal: None,
+        debit: None,
         })
         .unwrap();
     }
@@ -801,6 +888,7 @@ mod tests {
             apr_bps: 2400,
             opening_balance: 0,
             opening_date: d(11, 1),
+            opening_billed: None,
         })
         .unwrap()
     }
@@ -814,6 +902,7 @@ mod tests {
             note: String::new(),
             account: Some(card),
             goal: None,
+            debit: None,
         })
         .unwrap();
     }
@@ -849,6 +938,26 @@ mod tests {
         let card = add_card(&mut later, 10_000_000);
         on_card(&mut later, 12, 5, 2_900_000, card);
         assert!(!run(&later, d(12, 10)).iter().any(|i| i.title.starts_with("Card bills due")));
+    }
+
+    #[test]
+    fn debit_cover_for_card_bills() {
+        let mut data = base();
+        let visa = add_card(&mut data, 10_000_000);
+        on_card(&mut data, 11, 20, 500_000, visa); // billed Dec 1, due Dec 22
+        let input = crate::debit::DebitInput { name: "BPI Debit".into(), paydays: vec![] };
+        let debit = data.add_debit(input, 100_000, d(12, 1)).unwrap();
+        let short = run(&data, d(12, 19));
+        assert!(
+            short.iter().any(|i| i.title == "Your debit cards won't cover the card bills due soon"),
+            "{:?}",
+            titles(&short)
+        );
+        data.set_debit_balance(debit, 900_000, d(12, 19)).unwrap();
+        let covered = run(&data, d(12, 19));
+        assert!(!covered.iter().any(|i| i.title.starts_with("Your debit cards won't")));
+        let due = covered.iter().find(|i| i.action == Some(InsightAction::RecordPayment(visa))).unwrap();
+        assert!(due.detail.contains("can cover it and still keep ₱4,000"), "{}", due.detail);
     }
 
     #[test]
