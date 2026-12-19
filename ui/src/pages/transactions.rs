@@ -49,6 +49,7 @@ pub fn Transactions() -> Element {
                     .category(t.category_id)
                     .is_some_and(|c| t.kind == TxKind::Expense && c.name.to_lowercase().contains(&q))
                 || t.account.and_then(|a| account_name(&data, a)).is_some_and(|n| n.to_lowercase().contains(&q))
+                || t.debit.and_then(|a| data.debit_account(a)).is_some_and(|a| a.name.to_lowercase().contains(&q))
         })
         .cloned()
         .collect();
@@ -183,6 +184,7 @@ pub fn TxRow(tx: Transaction, #[props(default)] show_date: bool) -> Element {
     let data = store.data.read();
     let account = tx.account.and_then(|a| account_name(&data, a));
     let goal = tx.goal.and_then(|g| data.goal(g)).map(|g| g.name.clone());
+    let debit = tx.debit.and_then(|a| data.debit_account(a)).map(|a| a.name.clone());
     let (name, slot) = match tx.kind {
         TxKind::Expense => data
             .category(tx.category_id)
@@ -216,10 +218,19 @@ pub fn TxRow(tx: Transaction, #[props(default)] show_date: bool) -> Element {
         name.clone()
     };
     let mut meta = name.clone();
+    if tx.subscription.is_some() {
+        meta = format!("{meta}, subscription");
+    }
     if tx.kind == TxKind::Expense
         && let Some(card) = &account
     {
         meta = format!("{meta}, on {card}");
+    }
+    if let Some(debit) = &debit {
+        meta = match tx.kind {
+            TxKind::Income | TxKind::SavingsWithdrawal => format!("{meta}, into {debit}"),
+            _ => format!("{meta}, from {debit}"),
+        };
     }
     if let Some(goal) = goal {
         meta = format!("{meta}, for {goal}");
