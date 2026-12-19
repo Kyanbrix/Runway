@@ -31,6 +31,7 @@ pub enum Icon {
     Flag,
     Repeat,
     Wallet,
+    Grid,
 }
 
 impl Icon {
@@ -107,6 +108,12 @@ impl Icon {
             ],
             Icon::Flag => &["M5 21V4", "M5 4h11l-2 4 2 4H5"],
             Icon::Wallet => &["M3 7a2 2 0 0 1 2-2h13v4", "M3 7v11a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2z", "M16 14.5h.01"],
+            Icon::Grid => &[
+                "M4 4h6v6H4z",
+                "M14 4h6v6h-6z",
+                "M4 14h6v6H4z",
+                "M14 14h6v6h-6z",
+            ],
             Icon::Repeat => &["M17 2l4 4-4 4", "M3 11V9a3 3 0 0 1 3-3h15", "M7 22l-4-4 4-4", "M21 13v2a3 3 0 0 1-3 3H3"],
         }
     }

@@ -165,7 +165,7 @@ button, input, select { font: inherit; color: inherit; }
   background: var(--panel);
 }
 .sidebar .wordmark { padding: 0 12px; }
-.sidebar ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.sidebar > ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .sidebar-foot { margin-top: auto; }
 
 .nav-item {
@@ -184,6 +184,8 @@ button, input, select { font: inherit; color: inherit; }
 }
 .nav-item:hover { background: var(--panel-2); color: var(--ink); }
 .nav-item.on { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+/* The phone tab bar's "More" tab; the sidebar lists every page instead. */
+.nav-more { display: none; }
 
 .content {
   padding: 26px clamp(18px, 3.4vw, 44px) 64px;
@@ -263,7 +265,7 @@ button, input, select { font: inherit; color: inherit; }
 .icon-btn.on-dark { color: var(--hero-ink-2); }
 .icon-btn.on-dark:hover { background: rgba(255,255,255,0.1); color: var(--hero-ink); }
 
-input[type="text"], input[type="search"], input[type="date"], select {
+input[type="text"], input[type="password"], input[type="search"], input[type="date"], select {
   min-height: 40px;
   padding: 0 12px;
   border: 1px solid var(--line);
@@ -885,6 +887,7 @@ select { cursor: pointer; }
 
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes sheet-up { from { opacity: 0.6; transform: translateY(40px); } }
 .toast { animation-name: toast-rise; }
 @keyframes toast-rise { from { opacity: 0; transform: translate(-50%, 10px); } }
 
@@ -1060,7 +1063,7 @@ select { cursor: pointer; }
 }
 
 @media (max-width: 760px) {
-  .shell { grid-template-columns: 1fr; padding-bottom: 72px; }
+  .shell { grid-template-columns: 1fr; padding-bottom: 80px; }
   .sidebar {
     position: fixed;
     top: auto;
@@ -1070,15 +1073,81 @@ select { cursor: pointer; }
     z-index: 30;
     height: auto;
     flex-direction: row;
-    padding: 6px 8px;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
     border-right: 0;
     border-top: 1px solid var(--line);
   }
-  .sidebar .wordmark, .sidebar-foot { display: none; }
-  .sidebar ul { grid-auto-flow: column; grid-auto-columns: 1fr; width: 100%; }
-  .nav-item { flex-direction: column; gap: 2px; padding: 6px 0; font-size: 11px; text-align: center; }
+  .sidebar .wordmark, .sidebar-foot, .nav-overflow { display: none; }
+  .sidebar > ul { grid-auto-flow: column; grid-auto-columns: 1fr; width: 100%; }
+  .nav-more { display: block; }
+  /* Tabs: the icon sits in a pill that fills in for the open page; the label
+     stays plain underneath, so neighbouring labels never share a background. */
+  .nav-item {
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    min-height: 58px;
+    padding: 6px 0 4px;
+    font-size: 12px;
+    font-weight: 550;
+    line-height: 1.2;
+    text-align: center;
+  }
+  .nav-item > .icon {
+    box-sizing: content-box;
+    padding: 5px 18px;
+    border-radius: 999px;
+    transition: background-color 160ms ease, color 160ms ease;
+  }
+  .nav-item:hover, .nav-item.on { background: transparent; }
+  .nav-item:hover > .icon { background: var(--panel-2); }
+  .nav-item.on { color: var(--accent); font-weight: 700; }
+  .nav-item.on > .icon { background: var(--accent-soft); }
+  .nav-item:focus-visible { outline-offset: -2px; border-radius: var(--r-md); }
   .nav-long { display: none; }
   .nav-short { display: inline; }
+
+  /* The More sheet rises from the bottom edge, over the tab bar. */
+  .more-scrim { place-items: end center; padding: 0; }
+  .dialog.more-sheet {
+    width: 100%;
+    max-width: 560px;
+    max-height: calc(100vh - 48px);
+    padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+    border-radius: 22px 22px 0 0;
+    animation: sheet-up 220ms cubic-bezier(.2, .7, .2, 1);
+  }
+  .more-sheet .dialog-head { margin-bottom: 12px; padding-left: 4px; }
+  .more-sheet .dialog-head .icon-btn { width: 44px; height: 44px; border-radius: 50%; }
+  .more-grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .more-tile {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    justify-items: start;
+    align-content: start;
+    gap: 2px;
+    padding: 14px 14px 15px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--panel-2);
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+  }
+  .more-tile > .icon { margin-bottom: 12px; color: var(--accent); }
+  .more-tile-label { font-size: 15px; font-weight: 650; }
+  .more-tile-note { font-size: 13px; color: var(--ink-2); line-height: 1.35; }
+  .more-tile:hover { border-color: var(--axis); }
+  .more-tile.on { border-color: var(--accent); background: var(--accent-soft); }
+  .more-tile:focus-visible { outline-offset: 2px; border-radius: 14px; }
   .figures.three { grid-template-columns: 1fr; }
   .figures.three .figure { padding-left: 0; border-left: 0; }
   .figures.three .figure + .figure { border-top: 1px solid var(--line); }
@@ -1113,9 +1182,39 @@ select { cursor: pointer; }
 .chip-note { color: var(--ink-3); font-weight: 450; }
 .chip.on .chip-note { color: inherit; opacity: 0.8; }
 
+/* Section "Add" buttons spell out what they add on wide screens, just "Add"
+   on phones (the full name stays in aria-label). */
+.narrow-only { display: none; }
+
 @media (max-width: 760px) {
-  .cover-note { flex-wrap: wrap; }
+  /* The note's text gets the full width; its button sits under it. */
+  .cover-note { flex-wrap: wrap; row-gap: 10px; }
+  .cover-note > div { flex-basis: calc(100% - 30px); }
   .cover-note .btn { margin-left: 30px; }
+
+  /* Panel headings: title and action share the first row, the explanation
+     runs full width underneath instead of being squeezed beside the button. */
+  .panel-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 12px;
+  }
+  .panel-head > div:first-child { display: contents; }
+  .panel-head > :not(:first-child) { grid-column: 2; grid-row: 1; }
+  .panel-head .panel-sub { grid-column: 1 / -1; margin-top: 0; }
+
+  /* Cards & savings: each section drops its outer box so the account tiles
+     use the full screen width; the tiles are the cards. */
+  .panel.account-section { padding: 0; border: 0; background: transparent; }
+  .account-section + .account-section { margin-top: 10px; }
+  .account-section > .panel-head { margin-bottom: 12px; padding: 0 2px; }
+  .account-section .panel-title { font-size: 19px; }
+  .account-section > .empty { padding: 18px; border: 1px dashed var(--axis); border-radius: var(--r-lg); }
+  .account-section .account-tile { padding: 16px 16px 14px; border-radius: var(--r-lg); }
+  .section-add { min-height: 40px; padding: 0 14px 0 12px; border-radius: 999px; gap: 5px; }
+  .section-add .wide-only { display: none; }
+  .section-add .narrow-only { display: inline; }
 }
 
 /* ---------- AI review ---------- */
@@ -1138,4 +1237,15 @@ select { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation-duration: 2.4s; }
 }
+
+/* ---------- Sync & AI settings ---------- */
+
+.sync-form .field { margin-bottom: 14px; }
+.sync-form .button-row { margin-top: 4px; }
+.sync-choice { padding: 14px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
+.sync-choice p { margin: 0 0 10px; }
+.sync-choice .field-hint { margin: 10px 0 0; }
+.key-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.key-row .field { margin: 0; min-width: 220px; }
+.settings-group code { overflow-wrap: anywhere; }
 

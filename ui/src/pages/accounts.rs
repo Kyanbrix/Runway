@@ -101,14 +101,16 @@ pub fn Accounts() -> Element {
                 }
             }
 
-            section { class: "panel",
+            section { class: "panel account-section",
                 header { class: "panel-head",
                     div {
                         h2 { class: "panel-title", "Debit cards" }
                         p { class: "panel-sub", "Money you already have. Pay your credit card bills from here, in full, so you never pay interest." }
                     }
-                    button { class: "btn ghost", onclick: move |_| dialog.set(Some(Dialog::Debit(None))),
-                        Svg { icon: Icon::Plus, size: 16 } "Add debit card"
+                    button { class: "btn ghost section-add", "aria-label": "Add debit card", onclick: move |_| dialog.set(Some(Dialog::Debit(None))),
+                        Svg { icon: Icon::Plus, size: 16 }
+                        span { class: "wide-only", "Add debit card" }
+                        span { class: "narrow-only", "Add" }
                     }
                 }
                 if debits.is_empty() {
@@ -160,14 +162,16 @@ pub fn Accounts() -> Element {
                 }
             }
 
-            section { class: "panel",
+            section { class: "panel account-section",
                 header { class: "panel-head",
                     div {
                         h2 { class: "panel-title", "Credit cards" }
                         p { class: "panel-sub", "Keep each card under 30% of its limit and pay the full statement by the due date." }
                     }
-                    button { class: "btn ghost", onclick: move |_| dialog.set(Some(Dialog::Card(None))),
-                        Svg { icon: Icon::Plus, size: 16 } "Add card"
+                    button { class: "btn ghost section-add", "aria-label": "Add card", onclick: move |_| dialog.set(Some(Dialog::Card(None))),
+                        Svg { icon: Icon::Plus, size: 16 }
+                        span { class: "wide-only", "Add card" }
+                        span { class: "narrow-only", "Add" }
                     }
                 }
                 if cards.is_empty() {
@@ -185,14 +189,16 @@ pub fn Accounts() -> Element {
                 }
             }
 
-            section { class: "panel",
+            section { class: "panel account-section",
                 header { class: "panel-head",
                     div {
                         h2 { class: "panel-title", "Savings" }
                         p { class: "panel-sub", "Move your savings goal out on payday, before it gets spent." }
                     }
-                    button { class: "btn ghost", onclick: move |_| dialog.set(Some(Dialog::Savings(None))),
-                        Svg { icon: Icon::Plus, size: 16 } "Add savings account"
+                    button { class: "btn ghost section-add", "aria-label": "Add savings account", onclick: move |_| dialog.set(Some(Dialog::Savings(None))),
+                        Svg { icon: Icon::Plus, size: 16 }
+                        span { class: "wide-only", "Add savings account" }
+                        span { class: "narrow-only", "Add" }
                     }
                 }
                 if savings.is_empty() {

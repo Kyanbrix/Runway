@@ -15,6 +15,8 @@ pub mod month;
 pub mod persist;
 pub mod sample;
 pub mod subscriptions;
+pub mod sync;
+pub mod vault;
 
 pub use accounts::{
     Bill, BillStatus, CardStatus, HEALTHY_UTILIZATION, SavingsStatus, bill_waiting_on, bill_waiting_when_added, card_bills,

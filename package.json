@@ -1,14 +1,15 @@
 {
   "name": "runway",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.6.0",
   "description": "Runway desktop app (Tauri + Dioxus)",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
     "build:linux": "tauri build --bundles deb,appimage",
-    "icons": "tauri icon src-tauri/icons/app-icon.svg -o src-tauri/icons && rm -rf src-tauri/icons/android src-tauri/icons/ios"
+    "icons": "tauri icon src-tauri/icons/app-icon.svg -o src-tauri/icons && rm -rf src-tauri/icons/ios",
+    "android:apk": "tauri android build --apk --target aarch64"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1"

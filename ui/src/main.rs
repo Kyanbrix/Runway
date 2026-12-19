@@ -9,6 +9,7 @@ use dioxus::prelude::*;
 use finance_core::ThemePref;
 
 use components::icons::{Icon, Svg};
+use components::more_sheet::{MORE_PAGES, MoreTab};
 use components::widgets::{ConfirmDialog, ToastHost, TxEditor};
 use store::{Editor, LoadState, Page, Store, use_store};
 
@@ -35,7 +36,36 @@ fn App() -> Element {
                     load.set(LoadState::Ready);
                 }
                 Ok(None) => load.set(LoadState::Ready),
-                Err(e) => load.set(LoadState::Failed(e)),
+                Err(e) => return load.set(LoadState::Failed(e)),
+            }
+            // Pick up what the other device changed since last time.
+            let mut sync = store.sync;
+            sync.set(bridge::sync_status().await);
+            if store.sync_on() {
+                store.sync_now();
+            }
+        });
+    });
+
+    // While sync is on, pick up the other device's changes whenever the app
+    // comes back into view, and every 10 minutes while it stays in view. Not
+    // more often: the database sleeps when idle, which keeps it free.
+    use_hook(move || {
+        spawn(async move {
+            const TICK_MS: u32 = 2_000;
+            const EVERY_TICKS: u32 = 10 * 60 * 1_000 / TICK_MS;
+            let mut was_active = true;
+            let mut ticks = 0;
+            loop {
+                gloo_timers::future::TimeoutFuture::new(TICK_MS).await;
+                let active = bridge::page_active();
+                ticks += 1;
+                let due = (active && !was_active) || (active && ticks >= EVERY_TICKS);
+                was_active = active;
+                if due && store.sync_on() && *store.load.peek() == LoadState::Ready {
+                    ticks = 0;
+                    store.sync_now();
+                }
             }
         });
     });
@@ -67,6 +97,12 @@ fn App() -> Element {
         let mut charged = Vec::new();
         store.update(|d| charged = d.sync_subscriptions(today));
         store.notify(subscription_message(&charged), None);
+    });
+
+    // A new page starts at its top, not wherever the last one was scrolled to.
+    use_effect(move || {
+        let _ = (store.page)();
+        bridge::scroll_to_top();
     });
 
     // Apply the theme to <html> so the whole window follows it.
@@ -171,7 +207,7 @@ fn Shell() -> Element {
                         let p = *p;
                         let on = page() == p;
                         rsx! {
-                            li { key: "{p.label()}",
+                            li { key: "{p.label()}", class: if MORE_PAGES.contains(&p) { "nav-overflow" },
                                 button {
                                     class: if on { "nav-item on" } else { "nav-item" },
                                     "aria-current": if on { "page" } else { "false" },
@@ -183,6 +219,7 @@ fn Shell() -> Element {
                             }
                         }
                     })}
+                    MoreTab {}
                 }
                 div { class: "sidebar-foot",
                     button {

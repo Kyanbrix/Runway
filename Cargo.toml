@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/finance-core", "ui", "src-tauri"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 
@@ -17,6 +17,12 @@ chrono = { version = "0.4", default-features = false, features = ["serde", "std"
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+# Argon2 is deliberately slow; unoptimized it takes seconds in dev builds and tests.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 # Dioxus web builds use these profiles (wasm size + fast dev rebuilds).
 [profile.wasm-dev]

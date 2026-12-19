@@ -19,3 +19,11 @@ serde_json.workspace = true
 finance-core.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 dotenvy = "0.15"
+# Sync: the user's own Postgres (Neon), over TLS with Mozilla's root
+# certificates and ring (no aws-lc, which needs extra tools for Android).
+tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+getrandom = "0.3"
+tokio = { version = "1", features = ["net"] }

@@ -122,6 +122,13 @@ pub struct Store {
     /// An AI review is being prepared.
     pub ai_busy: Signal<bool>,
     pub ai_error: Signal<Option<String>>,
+    /// Sync settings on this device (`None` until checked, or in the browser preview).
+    pub sync: Signal<Option<bridge::SyncStatus>>,
+    /// The last sync failed with this message.
+    pub sync_error: Signal<Option<String>>,
+    sync_busy: Signal<bool>,
+    /// Data changed while a sync was running: run another one after it.
+    sync_again: Signal<bool>,
     toast_seq: Signal<u64>,
 }
 
@@ -142,6 +149,10 @@ impl Store {
             ai_status: Signal::new(None),
             ai_busy: Signal::new(false),
             ai_error: Signal::new(None),
+            sync: Signal::new(None),
+            sync_error: Signal::new(None),
+            sync_busy: Signal::new(false),
+            sync_again: Signal::new(false),
             toast_seq: Signal::new(0),
         }
     }
@@ -158,7 +169,80 @@ impl Store {
         self.persist();
     }
 
-    fn persist(mut self) {
+    pub fn sync_on(&self) -> bool {
+        self.sync.peek().as_ref().is_some_and(|s| s.on)
+    }
+
+    /// Merges this device's data with the synced copy and stores the result.
+    /// One round runs at a time; changes made meanwhile get another round, so
+    /// a slow round can never overwrite a newer change.
+    pub fn sync_now(mut self) {
+        if *self.sync_busy.peek() {
+            self.sync_again.set(true);
+            return;
+        }
+        self.sync_busy.set(true);
+        spawn_forever(async move {
+            loop {
+                self.sync_again.set(false);
+                match self.sync_round().await {
+                    Ok(round) => {
+                        self.sync_error.set(None);
+                        if round.from_other_device {
+                            self.notify("Updated with changes from your other device.", None);
+                        }
+                        if round.lost_race {
+                            self.sync_again.set(true);
+                        }
+                    }
+                    // This device's data is already saved locally (see `persist`).
+                    Err(e) => self.sync_error.set(Some(e)),
+                }
+                if !*self.sync_again.peek() {
+                    break;
+                }
+            }
+            self.sync_busy.set(false);
+        });
+    }
+
+    /// One read, merge and write.
+    async fn sync_round(mut self) -> Result<SyncRound, String> {
+        let shared = bridge::sync_read().await?;
+        let parse = |text: &str| serde_json::from_str::<AppData>(text).ok().map(AppData::normalize);
+        let base = shared.base.as_deref().and_then(parse);
+        let remote = match shared.data.as_deref() {
+            Some(text) => Some(parse(text).ok_or("The synced data couldn't be read.")?),
+            None => None,
+        };
+        // Read this device's data only now, and set the result before any
+        // await: a change made meanwhile is never overwritten.
+        let local = self.data.peek().clone();
+        let merged = match &remote {
+            Some(remote) => finance_core::sync::merge(base.as_ref(), &local, remote),
+            None => local.clone(),
+        };
+        let from_other_device = merged != local;
+        if from_other_device {
+            self.data.set(merged.clone());
+            self.persist_local();
+        }
+        let json = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
+        let write_shared = remote.as_ref() != Some(&merged);
+        let committed = bridge::sync_commit(&json, write_shared, shared.rev).await?;
+        Ok(SyncRound { from_other_device, lost_race: !committed })
+    }
+
+    /// Saves on this device right away, then syncs when sync is on, so
+    /// nothing waits for (or is lost to) a slow or missing connection.
+    fn persist(self) {
+        self.persist_local();
+        if self.sync_on() {
+            self.sync_now();
+        }
+    }
+
+    fn persist_local(mut self) {
         let snapshot = self.data.peek().clone();
         // Not tied to the calling component: the screen that made the change
         // may unmount right away (e.g. finishing first-run setup).
@@ -233,4 +317,11 @@ impl Store {
 
 pub fn use_store() -> Store {
     use_context::<Store>()
+}
+
+struct SyncRound {
+    /// The other device's changes were merged in.
+    from_other_device: bool,
+    /// The other device wrote first, so nothing was stored: go again.
+    lost_race: bool,
 }
