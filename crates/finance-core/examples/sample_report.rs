@@ -20,6 +20,9 @@ fn main() {
     }
     let s = MonthSummary::compute(&data, YearMonth::of(today), today);
     let p = MonthSummary::compute(&data, YearMonth::of(today).prev(), today);
+    for a in debit_statuses(&data, today, YearMonth::of(today)) {
+        println!("{}: balance {} in {} out {} next payday {:?}", a.name, a.balance / 100, a.month_in / 100, a.month_out / 100, a.next_payday);
+    }
     for i in generate_insights(&data, &s, Some(&p)) {
         println!("[{:?}] {}", i.severity, i.title);
     }
