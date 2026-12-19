@@ -152,6 +152,7 @@ mod tests {
             note: String::new(),
             account: Some(acct),
             goal: Some(goal),
+            debit: None,
         })
         .unwrap();
     }
