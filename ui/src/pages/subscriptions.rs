@@ -123,17 +123,21 @@ fn SubRow(sub: Subscription, on_edit: EventHandler<u64>) -> Element {
     rsx! {
         li {
             button {
-                class: if sub.paused { "tx-row paused" } else { "tx-row" },
+                class: if sub.paused { "tx-row sub-row paused" } else { "tx-row sub-row" },
                 "aria-label": "Edit {sub.name}",
                 onclick: move |_| on_edit.call(id),
                 span { class: "swatch {slot_class(slot)}" }
-                span { class: "tx-main",
+                // Name and price share the first line; the details and the
+                // next charge sit under them, so neither gets squeezed.
+                span { class: "sub-body",
                     span { class: "tx-title", "{sub.name}" }
-                    span { class: "tx-meta", "{ordinal(sub.billing_day)} of each month, {paid_with}, {cat_name}" }
-                }
-                span { class: "sub-side",
                     span { class: "tx-amount", "{cur.format(sub.amount)}" }
-                    span { class: if sub.paused { "tag" } else { "sub-next" }, "{when}" }
+                    span { class: "tx-meta sub-meta",
+                        span { "Monthly on the {ordinal(sub.billing_day)}" }
+                        span { "{paid_with}" }
+                        span { "{cat_name}" }
+                    }
+                    span { class: if sub.paused { "tag sub-next" } else { "sub-next" }, "{when}" }
                 }
                 span { class: "tx-edit", Svg { icon: Icon::Pencil, size: 16 } }
             }

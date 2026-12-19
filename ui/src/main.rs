@@ -5,6 +5,7 @@ mod components;
 mod pages;
 mod store;
 
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use finance_core::ThemePref;
 
@@ -31,17 +32,18 @@ fn App() -> Element {
         let mut load = store.load;
         spawn(async move {
             match bridge::load().await {
-                Ok(Some(saved)) => {
-                    data.set(saved);
-                    load.set(LoadState::Ready);
-                }
-                Ok(None) => load.set(LoadState::Ready),
+                Ok(Some(saved)) => data.set(saved),
+                Ok(None) => {}
                 Err(e) => return load.set(LoadState::Failed(e)),
             }
-            // Pick up what the other device changed since last time.
-            let mut sync = store.sync;
-            sync.set(bridge::sync_status().await);
-            if store.sync_on() {
+            // Know who is signed in before showing anything (no network needed).
+            let mut auth = store.auth;
+            auth.set(bridge::auth_status().await);
+            let mut available = store.reminders_available;
+            available.set(bridge::reminders_available().await);
+            load.set(LoadState::Ready);
+            // Pick up what other devices changed since last time.
+            if store.signed_in() {
                 store.sync_now();
             }
         });
@@ -62,12 +64,47 @@ fn App() -> Element {
                 ticks += 1;
                 let due = (active && !was_active) || (active && ticks >= EVERY_TICKS);
                 was_active = active;
-                if due && store.sync_on() && *store.load.peek() == LoadState::Ready {
+                if due && store.signed_in() && *store.load.peek() == LoadState::Ready {
                     ticks = 0;
                     store.sync_now();
                 }
             }
         });
+    });
+
+    // Android: the browser comes back through the app's sign-in link.
+    use_hook(move || {
+        bridge::on_auth_callback(move |url| {
+            spawn_forever(async move {
+                match bridge::auth_oauth_finish(&url).await {
+                    Ok(result) => store.after_sign_in(result),
+                    Err(e) => {
+                        let (mut waiting, mut error) = (store.auth_waiting, store.auth_error);
+                        waiting.set(false);
+                        error.set(Some(e));
+                    }
+                }
+            });
+        });
+    });
+
+    // A tapped subscription reminder opens Subscriptions.
+    use_hook(move || {
+        bridge::on_open_page(move |page| {
+            if page == "subscriptions" {
+                store.go(Page::Subscriptions);
+            }
+        });
+    });
+
+    // Phone reminders follow the subscriptions: on open, after every change,
+    // and when the date changes.
+    use_effect(move || {
+        let _ = (store.today)();
+        let _ = store.data.read();
+        if (store.load)() == LoadState::Ready && (store.reminders_available)() {
+            store.reschedule_reminders();
+        }
     });
 
     // Keep "today" right if the app stays open past midnight.
@@ -128,7 +165,11 @@ fn App() -> Element {
             LoadState::Loading => rsx! { div { class: "splash", p { class: "wordmark", "Runway" } } },
             LoadState::Failed(msg) => rsx! { LoadError { msg } },
             LoadState::Ready => {
-                if store.data.read().settings.onboarded {
+                if (store.auth)().is_some_and(|a| !a.signed_in) {
+                    rsx! { pages::sign_in::SignIn {} }
+                } else if (store.pending_choice)().is_some() {
+                    rsx! { pages::sign_in::FirstSyncChoice {} }
+                } else if store.data.read().settings.onboarded {
                     rsx! { Shell {} }
                 } else {
                     rsx! { pages::onboarding::Onboarding {} ToastHost {} }
@@ -176,7 +217,7 @@ fn icon_for(page: Page) -> Icon {
         Page::Subscriptions => Icon::Repeat,
         Page::Accounts => Icon::Card,
         Page::Goals => Icon::Flag,
-        Page::Suggestions => Icon::Bulb,
+        Page::Assistant => Icon::Sparkle,
         Page::Settings => Icon::Settings,
     }
 }
@@ -253,7 +294,7 @@ fn Shell() -> Element {
                     Page::Subscriptions => rsx! { pages::subscriptions::Subscriptions {} },
                     Page::Accounts => rsx! { pages::accounts::Accounts {} },
                     Page::Goals => rsx! { pages::goals::Goals {} },
-                    Page::Suggestions => rsx! { pages::suggestions::Suggestions {} },
+                    Page::Assistant => rsx! { pages::assistant::Assistant {} },
                     Page::Settings => rsx! { pages::settings::Settings {} },
                 }
             }

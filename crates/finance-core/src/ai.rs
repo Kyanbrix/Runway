@@ -1,107 +1,82 @@
-//! AI review of the month: builds the request for a language model from a
-//! snapshot of the user's finances and turns its answer into insights.
+//! The AI assistant: a chat about the user's money with a language model.
 //!
-//! The HTTP call itself happens in the Tauri shell (which holds the API key).
+//! The HTTP call happens outside this crate (Runway's server holds the API
+//! key). Every request carries the whole conversation, laid out so its start
+//! never changes between turns: the fixed instructions, then a snapshot of the
+//! user's finances taken when the chat began, then the messages so far. That
+//! stable prefix is what lets OpenAI's prompt caching reuse it.
+//!
 //! The snapshot has figures only: category, card, goal and subscription names
 //! and amounts, never transaction notes.
 
 use chrono::NaiveDate;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounts::{card_statuses, savings_statuses};
 use crate::analysis::{MonthSummary, Pace, month_totals};
 use crate::debit::debit_statuses;
-use crate::goals::goal_statuses;
-use crate::insights::{Insight, InsightAction, Severity, generate as generate_insights};
+use crate::goals::{GoalState, goal_statuses};
+use crate::insights::generate as generate_insights;
 use crate::model::{AppData, TxKind};
 use crate::month::YearMonth;
 
 /// The model used when none is configured: a mid-priced tier.
 pub const DEFAULT_MODEL: &str = "gpt-6.2-sol";
-/// Enough for six suggestions plus some reasoning.
-const MAX_OUTPUT_TOKENS: u32 = 4000;
+/// The most chat messages sent with a request. Older ones drop off; the
+/// instructions and the snapshot are always sent.
+pub const MAX_CHAT_HISTORY: usize = 40;
+/// Room for a reply of a few short paragraphs plus the model's reasoning,
+/// which counts towards this limit too.
+const MAX_OUTPUT_TOKENS: u32 = 2000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AiSeverity {
-    Critical,
-    Warning,
-    Tip,
-    Good,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatRole {
+    User,
+    Assistant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AiSuggestion {
-    pub severity: AiSeverity,
-    pub title: String,
-    pub detail: String,
-    /// One of the actions named in the instructions, e.g. `pay_card`.
-    #[serde(default)]
-    pub action: String,
-    /// The card to pay, by name, when `action` is `pay_card`.
-    #[serde(default)]
-    pub card: String,
-}
-
-/// The last AI review, kept so it doesn't cost a request on every launch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AiReview {
-    pub month: YearMonth,
-    pub created: NaiveDate,
-    pub model: String,
-    pub summary: String,
-    pub suggestions: Vec<AiSuggestion>,
-}
-
-impl AiSuggestion {
-    pub fn to_insight(&self, data: &AppData) -> Insight {
-        let severity = match self.severity {
-            AiSeverity::Critical => Severity::Critical,
-            AiSeverity::Warning => Severity::Warning,
-            AiSeverity::Tip => Severity::Tip,
-            AiSeverity::Good => Severity::Good,
-        };
-        let action = match self.action.as_str() {
-            "pay_card" => Some(
-                data.cards
-                    .iter()
-                    .find(|c| c.name.eq_ignore_ascii_case(self.card.trim()))
-                    .map(|c| InsightAction::RecordPayment(c.id))
-                    .unwrap_or(InsightAction::OpenAccounts),
-            ),
-            "open_accounts" => Some(InsightAction::OpenAccounts),
-            "review_budgets" => Some(InsightAction::SuggestBudgets),
-            "open_goals" => Some(InsightAction::OpenGoals),
-            "open_subscriptions" => Some(InsightAction::OpenSubscriptions),
-            "add_expense" => Some(InsightAction::AddExpense),
-            "open_settings" => Some(InsightAction::OpenSettings),
-            _ => None,
-        };
-        Insight { severity, title: self.title.clone(), detail: self.detail.clone(), action }
+impl ChatRole {
+    fn api_name(self) -> &'static str {
+        match self {
+            ChatRole::User => "user",
+            ChatRole::Assistant => "assistant",
+        }
     }
 }
 
-const INSTRUCTIONS: &str = "You are the money coach inside Runway, a budgeting app used by one person in the Philippines. \
-They earn a monthly salary and tend to overspend without noticing, mostly on credit cards. Their goals: stay inside the monthly budget, \
-pay every credit card in full and on time, never go into debt, and build savings.
+/// One message in a chat with the assistant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub role: ChatRole,
+    pub text: String,
+}
 
-You get a JSON snapshot of their finances. All amounts are Philippine pesos. Dates are YYYY-MM-DD and `today` is given. \
-`rule_alerts` are alerts the app already shows. Don't repeat them word for word: confirm, rank or connect them, and add what simple rules miss, \
-such as which bill to pay first and from which debit card, what to cut and by how much, paydays versus due dates, \
-trade-offs between goals, and whether a goal deadline is realistic.
+impl ChatMessage {
+    pub fn user(text: impl Into<String>) -> Self {
+        Self { role: ChatRole::User, text: text.into() }
+    }
+
+    pub fn assistant(text: impl Into<String>) -> Self {
+        Self { role: ChatRole::Assistant, text: text.into() }
+    }
+}
+
+const INSTRUCTIONS: &str = "You are the money assistant inside Runway, a budgeting app used by one person in the Philippines. \
+You chat with them about their own finances. They earn a monthly salary and want to stay inside their budget, pay every credit card \
+in full and on time, never go into debt, and build savings.
+
+The first message is a JSON snapshot of their finances from the app, taken when this chat started. All amounts are Philippine pesos. \
+Dates are YYYY-MM-DD and `today` is given. `rule_alerts` are alerts the app already shows them. The snapshot is everything you know about their money.
 
 Rules:
-- Use only the numbers in the snapshot. Never invent transactions, balances, rates or merchants. If something important is missing (for example no salary set), say what to add.
-- Be specific: name the category, card or goal and give peso amounts and dates. Round to whole pesos and write them like ₱1,250.
-- Make decisions, not generic advice. Each suggestion is one concrete action for the next few days, with the reason in numbers.
-- Priorities: avoid interest and late fees first, then stay within this month's budget, then savings and goals.
-- Paying a credit card from a debit card is a transfer, not spending. Card purchases already counted as spending when made. Daily allowance already sets aside subscriptions still to come.
-- Plain, warm, direct English. Sentence case. No emojis, no markdown, no jargon.
-- Give 3 to 6 suggestions, most important first. Titles under 70 characters, details under 280.
-- severity: critical = act now to avoid fees or debt; warning = heading for trouble this month; tip = an improvement; good = something going well worth keeping (at most one).
-- action: the screen that helps act on it. pay_card (set card to the exact card name), open_accounts, review_budgets, open_goals, open_subscriptions, add_expense, open_settings, or none. card is an empty string unless action is pay_card.
-- summary: one or two sentences on the overall picture this month.";
+- Ground every answer in the snapshot. Never invent transactions, balances, merchants, interest rates or dates. If the snapshot doesn't answer the question, say so plainly and say what they could log or set in Runway to answer it.
+- Be specific: name the category, card, debit card or goal, and give peso amounts and dates. Round to whole pesos and write them like ₱1,250.
+- When advising, put avoiding card interest and late fees first, then staying within this month's spending plan, then savings and goals.
+- Paying a credit card from a debit card is a transfer, not spending. Card purchases already counted as spending when they were made. The daily allowance already sets aside subscriptions still to come.
+- Be friendly, warm and concise: usually two to five short sentences or a short list. Answer the question first, then give the reason in numbers.
+- Plain text only. Use short paragraphs, and lines starting with \"- \" for lists. No headings, bold, tables, links, code or emojis.
+- You can't change anything in the app. Point them to the screen that does it: Transactions, Budgets, Subscriptions, Cards & savings, Goals or Settings.
+- Stay on their money and budgeting, and gently steer back if asked about something else. For investments, loans or taxes, give general guidance only and suggest a professional for big decisions.";
 
 fn pesos(cents: i64) -> i64 {
     (cents as f64 / 100.0).round() as i64
@@ -114,6 +89,55 @@ fn pace_name(pace: Pace) -> &'static str {
         Pace::Over => "over pace",
         Pace::Overspent => "already over the whole plan",
     }
+}
+
+/// Questions offered before the first message, picked from what needs
+/// attention this month: an overdue card first, then spending pace, budgets,
+/// goals and bills, then general questions. Always four, starting with a review.
+pub fn starter_questions(data: &AppData, today: NaiveDate) -> Vec<String> {
+    let month = YearMonth::of(today);
+    let summary = MonthSummary::compute(data, month, today);
+    let cards = card_statuses(data, today, month);
+    let goals = goal_statuses(data, today, month);
+    let mut qs = vec!["Review my month".to_string()];
+
+    if let Some(card) = cards.iter().find(|c| c.overdue.is_some()) {
+        qs.push(format!("How do I catch up on my overdue {} bill?", card.name));
+    }
+    match summary.pace() {
+        Pace::Overspent => qs.push("I've gone over my plan. What now?".into()),
+        Pace::Over => qs.push("I'm spending too fast. How do I slow down?".into()),
+        _ => {}
+    }
+    let over_budget = summary
+        .by_category
+        .iter()
+        .filter(|c| c.budget > 0 && c.spent > c.budget)
+        .max_by_key(|c| c.spent - c.budget);
+    if let Some(c) = over_budget {
+        qs.push(format!("Why is {} over budget?", c.name));
+    } else if let Some(c) = summary.by_category.iter().filter(|c| c.spent > 0).max_by_key(|c| c.spent) {
+        qs.push(format!("How can I spend less on {}?", c.name));
+    }
+    if let Some(g) = goals.iter().find(|g| matches!(g.state, GoalState::Behind | GoalState::Missed)) {
+        qs.push(format!("How do I get back on track for {}?", g.name));
+    }
+    if cards.iter().any(|c| c.overdue.is_none() && !c.statement_open && c.amount_due > 0 && c.days_until_due <= 14) {
+        qs.push("Can I afford my card bills due soon?".into());
+    }
+    if let Some(card) = cards.iter().filter(|c| c.utilization >= 0.5).max_by(|a, b| a.utilization.total_cmp(&b.utilization)) {
+        qs.push(format!("How do I bring my {} balance down?", card.name));
+    }
+    if !data.subscriptions.is_empty() {
+        qs.push("Which subscriptions could I drop?".into());
+    }
+    for general in ["Where can I cut back?", "How much can I save this month?", "How do I build an emergency fund?"] {
+        qs.push(general.into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    qs.retain(|q| seen.insert(q.clone()));
+    qs.truncate(4);
+    qs
 }
 
 /// Figures the model needs, for the current month as of `today`.
@@ -256,89 +280,102 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
     })
 }
 
-/// The JSON body for OpenAI's Responses API. The shell fills in the model.
-pub fn request_body(data: &AppData, today: NaiveDate, model: &str) -> Value {
-    let suggestion = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["severity", "title", "detail", "action", "card"],
-        "properties": {
-            "severity": { "type": "string", "enum": ["critical", "warning", "tip", "good"] },
-            "title": { "type": "string" },
-            "detail": { "type": "string" },
-            "action": {
-                "type": "string",
-                "enum": ["pay_card", "open_accounts", "review_budgets", "open_goals", "open_subscriptions", "add_expense", "open_settings", "none"]
-            },
-            "card": { "type": "string" }
-        }
-    });
+/// The JSON body for one chat turn with OpenAI's Responses API: fixed
+/// instructions, the snapshot, then the newest messages of `history` (oldest
+/// first). Runway's server sets the model; `model` is only a placeholder.
+/// `cache_key` should stay the same for the whole chat.
+pub fn chat_request(snapshot: &Value, history: &[ChatMessage], model: &str, cache_key: &str) -> Value {
+    let mut recent = &history[history.len().saturating_sub(MAX_CHAT_HISTORY)..];
+    // A window that opens on a reply reads oddly without its question.
+    while recent.first().is_some_and(|m| m.role == ChatRole::Assistant) {
+        recent = &recent[1..];
+    }
+    let mut input = Vec::with_capacity(recent.len() + 1);
+    input.push(json!({
+        "role": "developer",
+        "content": format!("Snapshot of the user's finances from Runway (JSON):\n{snapshot}"),
+    }));
+    input.extend(recent.iter().map(|m| json!({ "role": m.role.api_name(), "content": m.text })));
     json!({
         "model": model,
         "instructions": INSTRUCTIONS,
-        "input": snapshot(data, today).to_string(),
+        "input": input,
         "max_output_tokens": MAX_OUTPUT_TOKENS,
         "store": false,
-        "text": {
-            "format": {
-                "type": "json_schema",
-                "name": "money_review",
-                "strict": true,
-                "schema": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["summary", "suggestions"],
-                    "properties": {
-                        "summary": { "type": "string" },
-                        "suggestions": { "type": "array", "items": suggestion }
-                    }
-                }
-            }
-        }
+        "prompt_cache_key": cache_key,
     })
 }
 
-#[derive(Deserialize)]
-struct Answer {
-    summary: String,
-    suggestions: Vec<AiSuggestion>,
-}
-
-/// Reads a Responses API reply into a review for `today`'s month.
-pub fn parse_response(raw: &str, today: NaiveDate) -> Result<AiReview, String> {
+/// Reads a Responses API reply into the assistant's message text.
+pub fn parse_chat_response(raw: &str) -> Result<String, String> {
     let reply: Value = serde_json::from_str(raw).map_err(|_| "The AI service sent an answer Runway couldn't read.".to_string())?;
     if let Some(err) = reply.get("error").filter(|e| !e.is_null()) {
         let msg = err.get("message").and_then(Value::as_str).unwrap_or("unknown error");
         return Err(format!("The AI service said: {msg}"));
     }
     if reply.get("status").and_then(Value::as_str) == Some("incomplete") {
-        return Err("The AI's answer was cut off. Try again.".into());
+        return Err("The AI's answer was cut off. Try again, or ask for a shorter answer.".into());
     }
-    let content = reply
+    let mut parts = Vec::new();
+    let messages = reply
         .get("output")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|o| o.get("type").and_then(Value::as_str) == Some("message"))
-        .flat_map(|o| o.get("content").and_then(Value::as_array).cloned().unwrap_or_default());
-    let mut text = None;
-    for c in content {
-        match c.get("type").and_then(Value::as_str) {
-            Some("output_text") => text = c.get("text").and_then(Value::as_str).map(str::to_string),
-            Some("refusal") => return Err("The AI declined to review this month.".into()),
-            _ => {}
+        .filter(|o| o.get("type").and_then(Value::as_str) == Some("message"));
+    for message in messages {
+        let mut text = String::new();
+        for c in message.get("content").and_then(Value::as_array).into_iter().flatten() {
+            match c.get("type").and_then(Value::as_str) {
+                Some("output_text") => text.push_str(c.get("text").and_then(Value::as_str).unwrap_or_default()),
+                Some("refusal") => return Err("The AI declined to answer that.".into()),
+                _ => {}
+            }
+        }
+        if !text.trim().is_empty() {
+            parts.push(text.trim().to_string());
         }
     }
-    let text = text.ok_or_else(|| "The AI didn't send any suggestions. Try again.".to_string())?;
-    let answer: Answer = serde_json::from_str(&text).map_err(|_| "The AI's suggestions were malformed. Try again.".to_string())?;
-    let model = reply.get("model").and_then(Value::as_str).unwrap_or(DEFAULT_MODEL).to_string();
-    let suggestions = answer
-        .suggestions
-        .into_iter()
-        .filter(|s| !s.title.trim().is_empty())
-        .take(6)
-        .collect();
-    Ok(AiReview { month: YearMonth::of(today), created: today, model, summary: answer.summary, suggestions })
+    if parts.is_empty() {
+        return Err("The AI didn't send a reply. Try again.".into());
+    }
+    Ok(parts.join("\n\n"))
+}
+
+/// A piece of an assistant reply, for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyBlock {
+    /// Lines of one paragraph, shown with line breaks between them.
+    Paragraph(Vec<String>),
+    /// Items of a bulleted list.
+    Bullets(Vec<String>),
+}
+
+/// Splits a plain-text reply into paragraphs and bulleted lists. Blank lines
+/// separate paragraphs; lines starting with `- `, `* ` or `• ` are bullets.
+/// Stray markdown emphasis and heading marks are dropped.
+pub fn reply_blocks(text: &str) -> Vec<ReplyBlock> {
+    let mut blocks = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            blocks.push(None);
+            continue;
+        }
+        let bullet = ["- ", "* ", "• "].iter().find_map(|m| line.strip_prefix(m));
+        let clean = |s: &str| s.trim_start_matches('#').replace("**", "").trim().to_string();
+        let item = clean(bullet.unwrap_or(line));
+        if item.is_empty() {
+            continue;
+        }
+        match (bullet.is_some(), blocks.last_mut()) {
+            (true, Some(Some(ReplyBlock::Bullets(items)))) => items.push(item),
+            (false, Some(Some(ReplyBlock::Paragraph(lines)))) => lines.push(item),
+            (true, _) => blocks.push(Some(ReplyBlock::Bullets(vec![item]))),
+            (false, _) => blocks.push(Some(ReplyBlock::Paragraph(vec![item]))),
+        }
+    }
+    blocks.into_iter().flatten().collect()
 }
 
 #[cfg(test)]
@@ -350,59 +387,221 @@ mod tests {
         NaiveDate::from_ymd_opt(2026, 12, 19).unwrap()
     }
 
+    fn texts(body: &Value) -> Vec<(String, String)> {
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["role"].as_str().unwrap().to_string(), m["content"].as_str().unwrap().to_string()))
+            .collect()
+    }
+
     #[test]
     fn snapshot_has_figures_but_no_notes() {
         let mut data = sample_data(today());
         data.transactions[0].note = "secret note about my sister".into();
-        let body = request_body(&data, today(), DEFAULT_MODEL);
-        let input = body["input"].as_str().unwrap();
-        assert!(!input.contains("secret note"));
-        let snap: Value = serde_json::from_str(input).unwrap();
+        let snap = snapshot(&data, today());
+        assert!(!snap.to_string().contains("secret note"));
         assert_eq!(snap["month"], "December 2026");
-        assert!(snap["credit_cards"].as_array().unwrap().len() == 2);
-        assert!(snap["debit_cards"][0]["name"] == "BPI Debit");
+        assert_eq!(snap["credit_cards"].as_array().unwrap().len(), 2);
+        assert_eq!(snap["debit_cards"][0]["name"], "BPI Debit");
         assert!(snap["spending_plan"].as_i64().unwrap() > 0);
-        assert_eq!(body["model"], DEFAULT_MODEL);
-        assert_eq!(body["text"]["format"]["strict"], true);
     }
 
     #[test]
-    fn parses_an_answer_into_insights() {
-        let data = sample_data(today());
-        let answer = json!({
-            "summary": "You're on track, but Mastercard is due soon.",
-            "suggestions": [
-                { "severity": "critical", "title": "Pay Mastercard by Dec 22", "detail": "Pay ₱5,777 from BPI Debit.", "action": "pay_card", "card": "mastercard" },
-                { "severity": "tip", "title": "Trim eating out", "detail": "Keep it to ₱300 a day.", "action": "review_budgets", "card": "" },
-                { "severity": "good", "title": "", "detail": "dropped", "action": "none", "card": "" }
-            ]
-        });
-        let raw = json!({
+    fn chat_request_starts_with_instructions_and_the_snapshot() {
+        let snap = snapshot(&sample_data(today()), today());
+        let history = [
+            ChatMessage::user("Review my month"),
+            ChatMessage::assistant("You're on track."),
+            ChatMessage::user("Where can I cut back?"),
+        ];
+        let body = chat_request(&snap, &history, DEFAULT_MODEL, "chat-42");
+        assert_eq!(body["model"], DEFAULT_MODEL);
+        assert_eq!(body["store"], false);
+        assert_eq!(body["prompt_cache_key"], "chat-42");
+        assert!(body["instructions"].as_str().unwrap().contains("Philippines"));
+        assert!(body["max_output_tokens"].as_u64().unwrap() >= 1000);
+        // Plain-text replies: no structured-output schema.
+        assert!(body.get("text").is_none());
+
+        let input = texts(&body);
+        assert_eq!(input.len(), 4);
+        assert_eq!(input[0].0, "developer");
+        assert!(input[0].1.contains(&snap.to_string()));
+        let rest: Vec<_> = input[1..].iter().map(|(r, t)| (r.as_str(), t.as_str())).collect();
+        assert_eq!(
+            rest,
+            [("user", "Review my month"), ("assistant", "You're on track."), ("user", "Where can I cut back?")]
+        );
+    }
+
+    #[test]
+    fn earlier_turns_send_the_same_prefix() {
+        let snap = snapshot(&sample_data(today()), today());
+        let mut history = vec![ChatMessage::user("Review my month")];
+        let first = chat_request(&snap, &history, DEFAULT_MODEL, "k");
+        history.push(ChatMessage::assistant("You're on track."));
+        history.push(ChatMessage::user("And my cards?"));
+        let second = chat_request(&snap, &history, DEFAULT_MODEL, "k");
+        assert_eq!(first["instructions"], second["instructions"]);
+        let (a, b) = (first["input"].as_array().unwrap(), second["input"].as_array().unwrap());
+        assert_eq!(a[..], b[..a.len()]);
+    }
+
+    #[test]
+    fn long_chats_keep_the_snapshot_and_the_newest_messages() {
+        let snap = json!({ "month": "December 2026" });
+        let history: Vec<ChatMessage> = (0..(MAX_CHAT_HISTORY + 11))
+            .map(|i| if i % 2 == 0 { ChatMessage::user(format!("q{i}")) } else { ChatMessage::assistant(format!("a{i}")) })
+            .collect();
+        let input = texts(&chat_request(&snap, &history, DEFAULT_MODEL, "k"));
+        assert_eq!(input[0].0, "developer");
+        assert!(input[0].1.contains("December 2026"));
+        let sent = &input[1..];
+        assert!(sent.len() <= MAX_CHAT_HISTORY && sent.len() >= MAX_CHAT_HISTORY - 1);
+        // The newest message is last, and the kept part starts with a question.
+        assert_eq!(sent.last().unwrap().1, history.last().unwrap().text);
+        assert_eq!(sent[0].0, "user");
+        let first_kept = history.len() - sent.len();
+        assert_eq!(sent[0].1, history[first_kept].text);
+    }
+
+    fn reply(content: Value) -> String {
+        json!({
             "status": "completed",
             "model": "gpt-6.2-sol-2026-11-01",
             "output": [
                 { "type": "reasoning", "summary": [] },
-                { "type": "message", "content": [{ "type": "output_text", "text": answer.to_string() }] }
+                { "type": "message", "role": "assistant", "content": content }
             ]
-        });
-        let review = parse_response(&raw.to_string(), today()).unwrap();
-        assert_eq!(review.month, YearMonth::new(2026, 12));
-        assert_eq!(review.model, "gpt-6.2-sol-2026-11-01");
-        assert_eq!(review.suggestions.len(), 2);
-        let master = data.cards.iter().find(|c| c.name == "Mastercard").unwrap().id;
-        let first = review.suggestions[0].to_insight(&data);
-        assert_eq!((first.severity, first.action), (Severity::Critical, Some(InsightAction::RecordPayment(master))));
-        assert_eq!(review.suggestions[1].to_insight(&data).action, Some(InsightAction::SuggestBudgets));
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn parses_the_reply_text() {
+        let raw = reply(json!([{ "type": "output_text", "text": "  Pay Mastercard ₱5,777 by Dec 22.\n" }]));
+        assert_eq!(parse_chat_response(&raw).unwrap(), "Pay Mastercard ₱5,777 by Dec 22.");
+        let split = reply(json!([
+            { "type": "output_text", "text": "First part. " },
+            { "type": "output_text", "text": "Second part." }
+        ]));
+        assert_eq!(parse_chat_response(&split).unwrap(), "First part. Second part.");
+        assert!(parse_chat_response(&reply(json!([]))).unwrap_err().contains("didn't send"));
     }
 
     #[test]
     fn errors_are_readable() {
         let err = json!({ "error": { "message": "Incorrect API key provided" } }).to_string();
-        assert_eq!(parse_response(&err, today()).unwrap_err(), "The AI service said: Incorrect API key provided");
+        assert_eq!(parse_chat_response(&err).unwrap_err(), "The AI service said: Incorrect API key provided");
         let cut = json!({ "status": "incomplete", "output": [] }).to_string();
-        assert!(parse_response(&cut, today()).unwrap_err().contains("cut off"));
-        let refusal = json!({ "status": "completed", "output": [{ "type": "message", "content": [{ "type": "refusal", "refusal": "no" }] }] });
-        assert!(parse_response(&refusal.to_string(), today()).unwrap_err().contains("declined"));
-        assert!(parse_response("not json", today()).is_err());
+        assert!(parse_chat_response(&cut).unwrap_err().contains("cut off"));
+        let refusal = reply(json!([{ "type": "refusal", "refusal": "no" }]));
+        assert!(parse_chat_response(&refusal).unwrap_err().contains("declined"));
+        assert!(parse_chat_response("not json").is_err());
     }
+
+    #[test]
+    fn replies_split_into_paragraphs_and_bullets() {
+        let text = "You're **on track** this month.\nKeep it up.\n\n## Next steps\n- Pay Mastercard\n* Trim eating out\n\nThat's all.";
+        assert_eq!(
+            reply_blocks(text),
+            [
+                ReplyBlock::Paragraph(vec!["You're on track this month.".into(), "Keep it up.".into()]),
+                ReplyBlock::Paragraph(vec!["Next steps".into()]),
+                ReplyBlock::Bullets(vec!["Pay Mastercard".into(), "Trim eating out".into()]),
+                ReplyBlock::Paragraph(vec!["That's all.".into()]),
+            ]
+        );
+        assert!(reply_blocks("  \n\n").is_empty());
+    }
+
+    fn starters_for(data: &AppData) -> Vec<String> {
+        starter_questions(data, today())
+    }
+
+    fn expense(data: &mut AppData, amount: i64, category_id: u64, account: Option<u64>, date: NaiveDate) {
+        data.add_transaction(crate::TxInput {
+            kind: crate::TxKind::Expense,
+            amount,
+            category_id,
+            date,
+            note: String::new(),
+            account,
+            goal: None,
+            debit: None,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn starters_without_data_are_general() {
+        let qs = starters_for(&AppData::default());
+        assert_eq!(qs[0], "Review my month");
+        assert_eq!(qs.len(), 4);
+        assert!(qs.iter().all(|q| !q.contains("card") && !q.contains("goal")), "{qs:?}");
+    }
+
+    #[test]
+    fn starters_name_the_category_over_budget() {
+        let mut data = AppData::default();
+        data.settings.salary = 3_000_000;
+        let food = data.categories[0].id;
+        let name = data.categories[0].name.clone();
+        data.categories[0].budget = 500_000;
+        expense(&mut data, 800_000, food, None, today());
+        let qs = starters_for(&data);
+        assert!(qs.contains(&format!("Why is {name} over budget?")), "{qs:?}");
+    }
+
+    #[test]
+    fn starters_put_an_overdue_card_first() {
+        let mut data = AppData::default();
+        data.settings.salary = 3_000_000;
+        let card = data
+            .add_card(crate::CardInput {
+                name: "Visa".into(),
+                limit: 5_000_000,
+                due_day: 5,
+                statement_day: None,
+                apr_bps: 0,
+                opening_balance: 0,
+                opening_date: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                opening_billed: None,
+            })
+            .unwrap();
+        let cat = data.categories[0].id;
+        expense(&mut data, 900_000, cat, Some(card), NaiveDate::from_ymd_opt(2026, 10, 20).unwrap());
+        let statuses = crate::accounts::card_statuses(&data, today(), YearMonth::of(today()));
+        assert!(statuses[0].overdue.is_some(), "test setup: the card should be overdue");
+        let qs = starters_for(&data);
+        assert_eq!(qs[1], "How do I catch up on my overdue Visa bill?", "{qs:?}");
+    }
+
+    #[test]
+    fn starters_mention_a_goal_that_is_behind() {
+        let mut data = AppData::default();
+        data.settings.salary = 3_000_000;
+        let input = crate::GoalInput {
+            name: "Japan trip".into(),
+            target: 10_000_000,
+            deadline: NaiveDate::from_ymd_opt(2027, 3, 1),
+            starting_amount: 0,
+        };
+        data.add_goal(input, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()).unwrap();
+        let qs = starters_for(&data);
+        assert!(qs.contains(&"How do I get back on track for Japan trip?".to_string()), "{qs:?}");
+    }
+
+    #[test]
+    fn starters_stay_at_four_with_many_problems() {
+        let qs = starters_for(&sample_data(today()));
+        assert_eq!(qs.len(), 4);
+        assert_eq!(qs[0], "Review my month");
+        let mut unique = qs.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), 4);
+    }
+
 }

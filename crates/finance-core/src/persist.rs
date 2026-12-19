@@ -75,6 +75,17 @@ pub fn save(dir: &Path, json: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Deletes the data file and its backup (signing out). Missing files are fine.
+pub fn remove_all(dir: &Path) -> Result<(), String> {
+    for path in [data_path(dir), dir.join(BACKUP_FILE)] {
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +131,20 @@ mod tests {
         assert_eq!(load(&dir).unwrap().unwrap().settings.salary, 1);
         fs::remove_file(dir.join(BACKUP_FILE)).unwrap();
         assert!(load(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_all_deletes_data_and_backup() {
+        let dir = temp_dir("remove-all");
+        let json = serde_json::to_string(&AppData::default()).unwrap();
+        save(&dir, &json).unwrap();
+        save(&dir, &json).unwrap();
+        assert!(dir.join(BACKUP_FILE).exists());
+        remove_all(&dir).unwrap();
+        assert!(!data_path(&dir).exists());
+        assert!(!dir.join(BACKUP_FILE).exists());
+        remove_all(&dir).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }

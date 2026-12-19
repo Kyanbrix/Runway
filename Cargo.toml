@@ -18,12 +18,6 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 
-# Argon2 is deliberately slow; unoptimized it takes seconds in dev builds and tests.
-[profile.dev.package.argon2]
-opt-level = 3
-[profile.dev.package.blake2]
-opt-level = 3
-
 # Dioxus web builds use these profiles (wasm size + fast dev rebuilds).
 [profile.wasm-dev]
 inherits = "dev"

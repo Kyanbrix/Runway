@@ -3,3 +3,6 @@
 /.playwright-mcp
 /dist
 .env
+/supabase/.temp
+/supabase/.branches
+/.superpowers

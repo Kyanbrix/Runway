@@ -1,5 +1,6 @@
 package app.runway.budget
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.ViewGroup
@@ -11,6 +12,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
+import org.json.JSONObject
 
 /** Back closes an open dialog first, then returns to Overview, then leaves the app. */
 private const val BACK_JS = """
@@ -23,15 +25,53 @@ private const val BACK_JS = """
 })()
 """
 
+/** Where the browser sends the user back after signing in (see `oauth.rs`). */
+private const val AUTH_CALLBACK = "app.runway.budget://auth/callback"
+
 class MainActivity : TauriActivity() {
   override val handleBackNavigation: Boolean = false
+  private var webView: WebView? = null
+  /** A sign-in link that arrived before the web view existed (cold start). */
+  private var pendingAuthUrl: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
   }
 
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleAuthIntent(intent)
+  }
+
+  /** Hands a sign-in link to the app's JavaScript (`window.runwayAuthCallback`). */
+  private fun handleAuthIntent(intent: Intent?) {
+    val url = intent?.dataString ?: return
+    if (!url.startsWith(AUTH_CALLBACK)) return
+    val view = webView
+    if (view == null) {
+      pendingAuthUrl = url
+      return
+    }
+    deliverAuthUrl(view, url, 0)
+  }
+
+  /** Retries for a few seconds in case the app is still starting up. */
+  private fun deliverAuthUrl(view: WebView, url: String, attempt: Int) {
+    val js = "(function(){ if (window.runwayAuthCallback) { window.runwayAuthCallback(" +
+      JSONObject.quote(url) + "); return true; } return false; })()"
+    view.post {
+      view.evaluateJavascript(js) { delivered ->
+        if (delivered != "true" && attempt < 20) {
+          view.postDelayed({ deliverAuthUrl(view, url, attempt + 1) }, 500)
+        }
+      }
+    }
+  }
+
   override fun onWebViewCreate(webView: WebView) {
+    this.webView = webView
     // Keep the app clear of the status bar, gesture bar, notch and keyboard.
     ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
       val bars = insets.getInsets(
@@ -45,6 +85,10 @@ class MainActivity : TauriActivity() {
       WindowInsetsCompat.CONSUMED
     }
     webView.addJavascriptInterface(AndroidBridge(), "RunwayAndroid")
+    (pendingAuthUrl ?: intent?.dataString)?.let { url ->
+      pendingAuthUrl = null
+      if (url.startsWith(AUTH_CALLBACK)) deliverAuthUrl(webView, url, 0)
+    }
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
         webView.evaluateJavascript(BACK_JS) { handled ->

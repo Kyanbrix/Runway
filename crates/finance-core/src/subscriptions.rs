@@ -1,7 +1,7 @@
 //! Monthly subscriptions: fixed charges that Runway records as expenses on
 //! their billing day, and sets aside in the plan before they arrive.
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{AppData, DataError, Transaction, TxKind};
@@ -68,6 +68,21 @@ pub struct SubscriptionInput {
     pub account: Option<u64>,
     pub debit: Option<u64>,
     pub start: NaiveDate,
+}
+
+/// How many days before a charge its phone reminder arrives, and at what hour.
+pub const REMINDER_DAYS: i64 = 3;
+pub const REMINDER_HOUR: u32 = 9;
+
+/// A phone notification for an upcoming subscription charge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reminder {
+    /// Stable for the same subscription and month, so rescheduling replaces it.
+    pub id: i32,
+    /// Local time it should arrive.
+    pub at: NaiveDateTime,
+    pub title: String,
+    pub body: String,
 }
 
 /// A charge expected later in a month.
@@ -212,6 +227,46 @@ impl AppData {
     }
 
     /// Subscription charges still to come in `month` (none for past months).
+    /// Reminders for charges in the next `horizon_days`, `REMINDER_DAYS`
+    /// before each at `REMINDER_HOUR`. Only ones still ahead of `now`, so
+    /// opening the app again never repeats a reminder.
+    pub fn subscription_reminders(&self, now: NaiveDateTime, horizon_days: i64) -> Vec<Reminder> {
+        let last_day = now.date() + chrono::Duration::days(horizon_days);
+        let mut out = Vec::new();
+        for s in self.subscriptions.iter().filter(|s| !s.paused) {
+            let paid_with = s
+                .account
+                .and_then(|id| self.card(id).map(|c| c.name.clone()))
+                .or_else(|| s.debit.and_then(|id| self.debit_account(id).map(|a| a.name.clone())));
+            let mut month = YearMonth::of(now.date());
+            while month.day(1) <= last_day {
+                let date = s.charge_date(month);
+                let at = (date - chrono::Duration::days(REMINDER_DAYS)).and_hms_opt(REMINDER_HOUR, 0, 0);
+                if let Some(at) = at
+                    && !s.charged(month)
+                    && date >= s.start
+                    && date <= last_day
+                    && at > now
+                {
+                    let from = paid_with.as_ref().map(|n| format!(" from {n}")).unwrap_or_default();
+                    out.push(Reminder {
+                        id: ((s.id % 100_000) * 100 + ((month.year as u64 * 12 + month.month as u64) % 100)) as i32,
+                        at,
+                        title: format!("{} renews in {REMINDER_DAYS} days", s.name),
+                        body: format!(
+                            "{} on {}{from}. Cancel before then if you don't need it.",
+                            crate::PESO.format(s.amount),
+                            date.format("%b %-d")
+                        ),
+                    });
+                }
+                month = month.next();
+            }
+        }
+        out.sort_by_key(|r| r.at);
+        out
+    }
+
     pub fn upcoming_charges(&self, month: YearMonth, today: NaiveDate) -> Vec<UpcomingCharge> {
         if month < YearMonth::of(today) {
             return Vec::new();
@@ -379,4 +434,60 @@ mod tests {
         assert_eq!(data.transactions[0].subscription, None);
         assert_eq!(data.transactions[0].amount, 60_000);
     }
+
+    fn at(y: i32, m: u32, day: u32, hour: u32) -> chrono::NaiveDateTime {
+        d(y, m, day).and_hms_opt(hour, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn reminders_come_three_days_before_at_nine() {
+        let mut data = AppData::default();
+        data.add_subscription(netflix(d(2026, 12, 1))).unwrap();
+        let r = data.subscription_reminders(at(2026, 12, 1, 8), 60);
+        let times: Vec<_> = r.iter().map(|r| r.at).collect();
+        assert_eq!(times, vec![at(2026, 12, 12, 9), at(2027, 1, 12, 9)]);
+        assert_eq!(r[0].title, "Netflix renews in 3 days");
+        assert_eq!(r[0].body, "₱549.00 on Dec 15. Cancel before then if you don't need it.");
+        assert_ne!(r[0].id, r[1].id);
+    }
+
+    #[test]
+    fn reminders_name_the_card_and_skip_past_or_paused_ones() {
+        let mut data = AppData::default();
+        let card = data
+            .add_card(CardInput {
+                name: "Mastercard".into(),
+                limit: 5_000_000,
+                due_day: 20,
+                statement_day: None,
+                apr_bps: 0,
+                opening_balance: 0,
+                opening_date: d(2026, 12, 1),
+                opening_billed: None,
+            })
+            .unwrap();
+        let mut input = netflix(d(2026, 12, 1));
+        input.account = Some(card);
+        let id = data.add_subscription(input).unwrap();
+        // Dec 12 9:00 has passed: only January's reminder is left.
+        let r = data.subscription_reminders(at(2026, 12, 13, 10), 60);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].at, at(2027, 1, 12, 9));
+        assert_eq!(r[0].body, "₱549.00 on Jan 15 from Mastercard. Cancel before then if you don't need it.");
+        // The same charge keeps its id between runs, so rescheduling replaces it.
+        assert_eq!(r[0].id, data.subscription_reminders(at(2026, 12, 20, 10), 60)[0].id);
+        data.subscriptions.iter_mut().find(|s| s.id == id).unwrap().paused = true;
+        assert!(data.subscription_reminders(at(2026, 12, 13, 10), 60).is_empty());
+    }
+
+    #[test]
+    fn reminders_stay_within_the_horizon_and_after_the_start() {
+        let mut data = AppData::default();
+        data.add_subscription(netflix(d(2027, 2, 1))).unwrap();
+        let r = data.subscription_reminders(at(2026, 12, 1, 8), 60);
+        assert!(r.is_empty(), "{r:?}");
+        let r = data.subscription_reminders(at(2027, 1, 20, 8), 30);
+        assert_eq!(r.iter().map(|r| r.at).collect::<Vec<_>>(), vec![at(2027, 2, 12, 9)]);
+    }
+
 }

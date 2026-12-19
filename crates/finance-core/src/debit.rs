@@ -23,6 +23,10 @@ pub struct DebitAccount {
     /// semi-monthly pay). The monthly salary is split evenly between them.
     #[serde(default)]
     pub paydays: Vec<u8>,
+    /// Card colour on the wallet, 0..`wallet::WALLET_COLORS`. Filled in on
+    /// load for accounts saved before colours existed.
+    #[serde(default)]
+    pub color_slot: Option<u8>,
 }
 
 /// Fields for a new or edited debit card.
@@ -179,7 +183,8 @@ impl AppData {
         if !paydays.is_empty() {
             self.clear_paydays();
         }
-        self.debit_accounts.push(DebitAccount { id, name, balance, balance_date: as_of, balance_from_id, paydays });
+        self.debit_accounts.push(DebitAccount { id, name, balance, balance_date: as_of, balance_from_id, paydays, color_slot: None });
+        self.assign_wallet_colors();
         Ok(id)
     }
 

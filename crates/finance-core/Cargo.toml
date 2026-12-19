@@ -9,7 +9,6 @@ license.workspace = true
 serde.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
-# Encryption for the synced copy. No default features: no random source is
-# needed (callers pass salts and nonces), so this also builds for the web UI.
-argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
-chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# Sign-in (PKCE for OAuth). Pure Rust, builds for the web UI too.
+sha2 = { version = "0.10", default-features = false }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }

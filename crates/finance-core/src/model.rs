@@ -1,7 +1,6 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use crate::ai::AiReview;
 use crate::debit::DebitAccount;
 use crate::subscriptions::Subscription;
 
@@ -132,6 +131,10 @@ pub struct CreditCard {
     /// The rest goes on the next bill. `None` = all of it (older data).
     #[serde(default)]
     pub opening_billed: Option<i64>,
+    /// Card colour on the wallet, 0..`wallet::WALLET_COLORS`. Filled in on
+    /// load for accounts saved before colours existed.
+    #[serde(default)]
+    pub color_slot: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +144,10 @@ pub struct SavingsAccount {
     /// Balance when the account was added to Runway.
     #[serde(default)]
     pub opening_balance: i64,
+    /// Card colour on the wallet, 0..`wallet::WALLET_COLORS`. Filled in on
+    /// load for accounts saved before colours existed.
+    #[serde(default)]
+    pub color_slot: Option<u8>,
 }
 
 /// Something to save up for. Progress comes from savings deposits tagged with it.
@@ -167,6 +174,13 @@ pub struct Settings {
     pub theme: ThemePref,
     /// True once the first-run setup has been completed.
     pub onboarded: bool,
+    /// Phone notifications a few days before each subscription renews.
+    #[serde(default = "yes")]
+    pub sub_reminders: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -176,6 +190,7 @@ impl Default for Settings {
             savings_goal_pct: 20,
             theme: ThemePref::System,
             onboarded: false,
+            sub_reminders: true,
         }
     }
 }
@@ -196,9 +211,6 @@ pub struct AppData {
     pub subscriptions: Vec<Subscription>,
     #[serde(default)]
     pub debit_accounts: Vec<DebitAccount>,
-    /// The last AI review of a month, if one was requested.
-    #[serde(default)]
-    pub ai_review: Option<AiReview>,
     pub next_id: u64,
 }
 
@@ -216,7 +228,6 @@ impl Default for AppData {
             goals: Vec::new(),
             subscriptions: Vec::new(),
             debit_accounts: Vec::new(),
-            ai_review: None,
             next_id,
         }
     }
@@ -523,7 +534,9 @@ impl AppData {
             opening_balance: input.opening_balance,
             opening_date: input.opening_date,
             opening_billed: input.opening_billed.map(|b| b.clamp(0, input.opening_balance.max(0))),
+            color_slot: None,
         });
+        self.assign_wallet_colors();
         Ok(id)
     }
 
@@ -567,7 +580,8 @@ impl AppData {
             return Err(DataError::InvalidAmount);
         }
         let id = self.take_id();
-        self.savings.push(SavingsAccount { id, name: name.to_string(), opening_balance });
+        self.savings.push(SavingsAccount { id, name: name.to_string(), opening_balance, color_slot: None });
+        self.assign_wallet_colors();
         Ok(id)
     }
 
@@ -681,8 +695,19 @@ impl AppData {
         Ok(())
     }
 
+    /// Anything the user entered that would be lost by replacing this data.
+    pub fn has_user_data(&self) -> bool {
+        !self.transactions.is_empty()
+            || !self.cards.is_empty()
+            || !self.debit_accounts.is_empty()
+            || !self.savings.is_empty()
+            || !self.goals.is_empty()
+            || !self.subscriptions.is_empty()
+    }
+
     /// Repairs data loaded from disk so the rest of the app can rely on its invariants.
     pub fn normalize(mut self) -> Self {
+        self.assign_wallet_colors();
         if !self.categories.iter().any(|c| c.id == OTHER_CATEGORY_ID) {
             self.categories.push(Category {
                 id: OTHER_CATEGORY_ID,
@@ -791,6 +816,25 @@ mod tests {
     }
 
     #[test]
+    fn has_user_data_counts_transactions_cards_and_debit() {
+        let mut data = AppData::default();
+        assert!(!data.has_user_data());
+        data.add_card(card_input("Visa")).unwrap();
+        assert!(data.has_user_data());
+    }
+
+    #[test]
+    fn has_user_data_counts_savings_and_goals() {
+        let mut savings = AppData::default();
+        savings.add_savings("Emergency fund", 0).unwrap();
+        assert!(savings.has_user_data());
+        let mut goal = AppData::default();
+        let input = GoalInput { name: "Trip".into(), target: 1_000_000, deadline: None, starting_amount: 0 };
+        goal.add_goal(input, d(2026, 12, 1)).unwrap();
+        assert!(goal.has_user_data());
+    }
+
+    #[test]
     fn card_and_savings_lifecycle() {
         let mut data = AppData::default();
         let visa = data.add_card(card_input("Visa")).unwrap();
@@ -862,6 +906,22 @@ mod tests {
         assert!(data.cards.is_empty());
         assert_eq!(data.transactions[0].account, None);
         assert_eq!(data.version, SCHEMA_VERSION);
+        // Subscription reminders are on unless turned off.
+        assert!(data.settings.sub_reminders);
+        assert!(AppData::default().settings.sub_reminders);
+    }
+
+    #[test]
+    fn old_files_with_an_ai_review_still_load() {
+        // Earlier versions saved the last AI review; it's no longer kept.
+        let json = r#"{"version":2,"settings":{"salary":100,"currency":"PHP","savings_goal_pct":20,"theme":"system","onboarded":true},
+            "categories":[],"transactions":[],"next_id":21,
+            "ai_review":{"month":"2026-12","created":"2026-12-19","model":"gpt-6.2-sol","summary":"Fine.",
+                "suggestions":[{"severity":"tip","title":"Trim eating out","detail":"Keep it to 300 a day.","action":"review_budgets","card":""}]}}"#;
+        let data: AppData = serde_json::from_str(json).unwrap();
+        let data = data.normalize();
+        assert_eq!(data.settings.salary, 100);
+        assert!(!serde_json::to_string(&data).unwrap().contains("ai_review"));
     }
 
     #[test]

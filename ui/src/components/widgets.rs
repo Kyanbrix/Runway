@@ -220,6 +220,8 @@ pub fn ConfirmDialog() -> Element {
                                 store.replace(AppData::default());
                                 store.notify("All data erased.", None);
                             }
+                            ConfirmAction::SignOut => store.sign_out(false),
+                            ConfirmAction::SignOutUnsynced => store.sign_out(true),
                         }
                     },
                     "{req.confirm_label}"

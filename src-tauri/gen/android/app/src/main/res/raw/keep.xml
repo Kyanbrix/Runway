@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The release build drops resources nothing in Java/Kotlin refers to. The
+     reminder icon is named only from Rust (src-tauri/src/reminders.rs), so keep it. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_runway" />

@@ -89,6 +89,7 @@ pub fn bill_waiting_when_added(card: &CreditCard) -> Option<(NaiveDate, NaiveDat
 /// The same check for a card that's still being filled in.
 pub fn bill_waiting_on(due_day: u8, statement_day: Option<u8>, added: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
     let card = CreditCard {
+        color_slot: None,
         id: 0,
         name: String::new(),
         limit: 0,

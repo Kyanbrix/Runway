@@ -22,12 +22,16 @@ pub fn Transactions() -> Element {
     let store = use_store();
     let mut editor = store.editor;
     let mut category_filter = store.category_filter;
+    let mut account_filter = store.account_filter;
     let mut kind_filter = use_signal(|| KindFilter::All);
     let mut query = use_signal(String::new);
     let cur = PESO;
     let month = (store.month)();
 
     let data = store.data.read();
+    let filter_name = account_filter()
+        .and_then(|id| finance_core::wallet::wallet(&data).into_iter().find(|e| e.id == id))
+        .map(|e| e.name);
     let q = query().trim().to_lowercase();
     let mut rows: Vec<Transaction> = data
         .transactions
@@ -41,6 +45,9 @@ pub fn Transactions() -> Element {
         })
         .filter(|t| {
             category_filter().is_none_or(|c| t.kind == TxKind::Expense && t.category_id == c)
+        })
+        .filter(|t| {
+            account_filter().is_none_or(|a| t.account == Some(a) || t.debit == Some(a))
         })
         .filter(|t| {
             q.is_empty()
@@ -70,7 +77,8 @@ pub fn Transactions() -> Element {
         .map(|t| t.amount)
         .sum();
     let categories = data.categories.clone();
-    let filtered = category_filter().is_some() || kind_filter() != KindFilter::All || !q.is_empty();
+    let filtered =
+        category_filter().is_some() || account_filter().is_some() || kind_filter() != KindFilter::All || !q.is_empty();
     let count = rows.len();
     let count_label = if count == 1 {
         "1 entry".to_string()
@@ -124,10 +132,20 @@ pub fn Transactions() -> Element {
                     option { value: "", "All categories" }
                     {categories.iter().map(|c| rsx! { option { key: "{c.id}", value: "{c.id}", "{c.name}" } })}
                 }
+                if let Some(name) = filter_name {
+                    button {
+                        class: "chip on filter-chip",
+                        "aria-label": "Stop showing only {name}",
+                        onclick: move |_| account_filter.set(None),
+                        "{name}"
+                        Svg { icon: Icon::Close, size: 14 }
+                    }
+                }
                 if filtered {
                     button {
                         class: "btn link",
                         onclick: move |_| {
+                            account_filter.set(None);
                             category_filter.set(None);
                             kind_filter.set(KindFilter::All);
                             query.set(String::new());
