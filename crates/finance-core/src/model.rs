@@ -1,6 +1,10 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
+use crate::ai::AiReview;
+use crate::debit::DebitAccount;
+use crate::subscriptions::Subscription;
+
 
 pub const SCHEMA_VERSION: u32 = 2;
 /// The catch-all category. It can't be deleted; deleted categories' entries move here.
@@ -95,6 +99,14 @@ pub struct Transaction {
     /// Savings moves only: the goal the money is for.
     #[serde(default)]
     pub goal: Option<u64>,
+    /// Set when the expense was recorded automatically for a subscription.
+    #[serde(default)]
+    pub subscription: Option<u64>,
+    /// The debit card the money came out of (expenses, card payments, savings
+    /// deposits) or went into (income, savings withdrawals). `None` = cash, or
+    /// for expenses, possibly a credit card in `account`.
+    #[serde(default)]
+    pub debit: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +127,11 @@ pub struct CreditCard {
     #[serde(default)]
     pub opening_balance: i64,
     pub opening_date: NaiveDate,
+    /// When the card was added after a billing date but before that bill's due
+    /// date: how much of `opening_balance` was on that bill and still unpaid.
+    /// The rest goes on the next bill. `None` = all of it (older data).
+    #[serde(default)]
+    pub opening_billed: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +192,13 @@ pub struct AppData {
     pub savings: Vec<SavingsAccount>,
     #[serde(default)]
     pub goals: Vec<Goal>,
+    #[serde(default)]
+    pub subscriptions: Vec<Subscription>,
+    #[serde(default)]
+    pub debit_accounts: Vec<DebitAccount>,
+    /// The last AI review of a month, if one was requested.
+    #[serde(default)]
+    pub ai_review: Option<AiReview>,
     pub next_id: u64,
 }
 
@@ -190,6 +214,9 @@ impl Default for AppData {
             cards: Vec::new(),
             savings: Vec::new(),
             goals: Vec::new(),
+            subscriptions: Vec::new(),
+            debit_accounts: Vec::new(),
+            ai_review: None,
             next_id,
         }
     }
@@ -235,6 +262,7 @@ pub enum DataError {
     MissingSavings,
     InvalidDay,
     PastDeadline,
+    MissingDebit,
 }
 
 impl std::fmt::Display for DataError {
@@ -249,6 +277,7 @@ impl std::fmt::Display for DataError {
             DataError::MissingSavings => "Choose a savings account.",
             DataError::InvalidDay => "Days must be between 1 and 31.",
             DataError::PastDeadline => "Pick a date in the future.",
+            DataError::MissingDebit => "That debit card no longer exists.",
         })
     }
 }
@@ -265,6 +294,8 @@ pub struct TxInput {
     pub account: Option<u64>,
     /// See [`Transaction::goal`].
     pub goal: Option<u64>,
+    /// See [`Transaction::debit`].
+    pub debit: Option<u64>,
 }
 
 /// Fields for a new or edited goal.
@@ -286,10 +317,12 @@ pub struct CardInput {
     pub apr_bps: u32,
     pub opening_balance: i64,
     pub opening_date: NaiveDate,
+    /// See [`CreditCard::opening_billed`].
+    pub opening_billed: Option<i64>,
 }
 
 impl AppData {
-    fn take_id(&mut self) -> u64 {
+    pub(crate) fn take_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
@@ -299,7 +332,7 @@ impl AppData {
         self.categories.iter().find(|c| c.id == id)
     }
 
-    fn valid_category(&self, id: u64) -> u64 {
+    pub(crate) fn valid_category(&self, id: u64) -> u64 {
         if self.category(id).is_some() {
             id
         } else {
@@ -343,11 +376,23 @@ impl AppData {
         }
     }
 
+    /// A credit card on an expense wins over a debit card: it's paid one way.
+    pub(crate) fn valid_debit(&self, kind: TxKind, account: Option<u64>, debit: Option<u64>) -> Result<Option<u64>, DataError> {
+        if kind == TxKind::Expense && account.is_some() {
+            return Ok(None);
+        }
+        match debit {
+            Some(id) if self.debit_account(id).is_none() => Err(DataError::MissingDebit),
+            other => Ok(other),
+        }
+    }
+
     pub fn add_transaction(&mut self, input: TxInput) -> Result<u64, DataError> {
         if input.amount <= 0 {
             return Err(DataError::InvalidAmount);
         }
         let account = self.valid_account(input.kind, input.account)?;
+        let debit = self.valid_debit(input.kind, account, input.debit)?;
         let goal = self.valid_goal(input.kind, input.goal);
         let category_id = self.valid_category(input.category_id);
         let id = self.take_id();
@@ -360,6 +405,8 @@ impl AppData {
             note: input.note.trim().to_string(),
             account,
             goal,
+            subscription: None,
+            debit,
         });
         Ok(id)
     }
@@ -369,6 +416,7 @@ impl AppData {
             return Err(DataError::InvalidAmount);
         }
         let account = self.valid_account(input.kind, input.account)?;
+        let debit = self.valid_debit(input.kind, account, input.debit)?;
         let goal = self.valid_goal(input.kind, input.goal);
         let category_id = self.valid_category(input.category_id);
         let tx = self
@@ -383,12 +431,14 @@ impl AppData {
         tx.note = input.note.trim().to_string();
         tx.account = account;
         tx.goal = goal;
+        tx.debit = debit;
         Ok(())
     }
 
-    fn name_taken(&self, name: &str, except: u64) -> bool {
+    pub(crate) fn name_taken(&self, name: &str, except: u64) -> bool {
         self.cards.iter().any(|c| c.id != except && c.name.eq_ignore_ascii_case(name))
             || self.savings.iter().any(|a| a.id != except && a.name.eq_ignore_ascii_case(name))
+            || self.debit_accounts.iter().any(|a| a.id != except && a.name.eq_ignore_ascii_case(name))
     }
 
     fn check_goal(&self, input: &GoalInput, except: u64, today: NaiveDate) -> Result<String, DataError> {
@@ -472,6 +522,7 @@ impl AppData {
             apr_bps: input.apr_bps,
             opening_balance: input.opening_balance,
             opening_date: input.opening_date,
+            opening_billed: input.opening_billed.map(|b| b.clamp(0, input.opening_balance.max(0))),
         });
         Ok(id)
     }
@@ -486,6 +537,7 @@ impl AppData {
         card.apr_bps = input.apr_bps;
         card.opening_balance = input.opening_balance;
         card.opening_date = input.opening_date;
+        card.opening_billed = input.opening_billed.map(|b| b.clamp(0, input.opening_balance.max(0)));
         Ok(())
     }
 
@@ -496,6 +548,9 @@ impl AppData {
         self.transactions.retain(|t| !(t.kind == TxKind::CardPayment && t.account == Some(id)));
         for t in self.transactions.iter_mut().filter(|t| t.account == Some(id)) {
             t.account = None;
+        }
+        for s in self.subscriptions.iter_mut().filter(|s| s.account == Some(id)) {
+            s.account = None;
         }
         Ok(())
     }
@@ -620,6 +675,9 @@ impl AppData {
         for tx in self.transactions.iter_mut().filter(|t| t.category_id == id) {
             tx.category_id = OTHER_CATEGORY_ID;
         }
+        for s in self.subscriptions.iter_mut().filter(|s| s.category_id == id) {
+            s.category_id = OTHER_CATEGORY_ID;
+        }
         Ok(())
     }
 
@@ -642,6 +700,8 @@ impl AppData {
             .chain(self.cards.iter().map(|c| c.id))
             .chain(self.savings.iter().map(|a| a.id))
             .chain(self.goals.iter().map(|g| g.id))
+            .chain(self.subscriptions.iter().map(|s| s.id))
+            .chain(self.debit_accounts.iter().map(|a| a.id))
             .max()
             .unwrap_or(0);
         self.next_id = self.next_id.max(max_id + 1);
@@ -649,6 +709,8 @@ impl AppData {
         let card_ids: Vec<u64> = self.cards.iter().map(|c| c.id).collect();
         let savings_ids: Vec<u64> = self.savings.iter().map(|a| a.id).collect();
         let goal_ids: Vec<u64> = self.goals.iter().map(|g| g.id).collect();
+        let sub_ids: Vec<u64> = self.subscriptions.iter().map(|s| s.id).collect();
+        let debit_ids: Vec<u64> = self.debit_accounts.iter().map(|a| a.id).collect();
         // Transfers pointing at an account that no longer exists can't be shown meaningfully.
         self.transactions.retain(|t| match t.kind {
             TxKind::CardPayment => t.account.is_some_and(|a| card_ids.contains(&a)),
@@ -669,6 +731,24 @@ impl AppData {
             {
                 tx.goal = None;
             }
+            if tx.kind != TxKind::Expense || tx.subscription.is_some_and(|s| !sub_ids.contains(&s)) {
+                tx.subscription = None;
+            }
+            if tx.debit.is_some_and(|d| !debit_ids.contains(&d)) || (tx.kind == TxKind::Expense && tx.account.is_some()) {
+                tx.debit = None;
+            }
+        }
+        for s in self.subscriptions.iter_mut() {
+            if !ids.contains(&s.category_id) {
+                s.category_id = OTHER_CATEGORY_ID;
+            }
+            if s.account.is_some_and(|a| !card_ids.contains(&a)) {
+                s.account = None;
+            }
+            if s.debit.is_some_and(|d| !debit_ids.contains(&d)) || s.account.is_some() {
+                s.debit = None;
+            }
+            s.billing_day = s.billing_day.clamp(1, 31);
         }
         self.settings.savings_goal_pct = self.settings.savings_goal_pct.min(90);
         self.version = SCHEMA_VERSION;
@@ -693,6 +773,7 @@ mod tests {
             note: " coffee ".into(),
             account: None,
             goal: None,
+            debit: None,
         }
     }
 
@@ -705,6 +786,7 @@ mod tests {
             apr_bps: 2400,
             opening_balance: 0,
             opening_date: d(2026, 12, 1),
+            opening_billed: None,
         }
     }
 
