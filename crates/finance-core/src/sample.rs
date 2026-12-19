@@ -4,6 +4,8 @@ use chrono::{Datelike, NaiveDate};
 
 use crate::accounts::amount_due;
 use crate::model::{AppData, CardInput, GoalInput, TxInput, TxKind};
+use crate::debit::DebitInput;
+use crate::subscriptions::SubscriptionInput;
 use crate::month::YearMonth;
 
 /// Small deterministic PRNG so the sample looks the same every time.
@@ -29,7 +31,8 @@ impl Lcg {
 
 /// Fills three months of history plus the current month up to `today`, for a
 /// salary of 45,000 units: two credit cards (paid in full each due date), an
-/// emergency-fund savings account and two goals. Wants run a little hot in the
+/// emergency-fund savings account, a debit account that receives the salary,
+/// two goals and five subscriptions. Wants run a little hot in the
 /// current month so the suggestions have something to say.
 pub fn sample_data(today: NaiveDate) -> AppData {
     let mut data = AppData::default();
@@ -66,10 +69,15 @@ pub fn sample_data(today: NaiveDate) -> AppData {
         apr_bps,
         opening_balance: 0,
         opening_date: start,
+        opening_billed: None,
     };
     let visa = data.add_card(card("Visa Platinum", 8_000_000, 15, 25, 2400)).expect("sample card");
     let master = data.add_card(card("Mastercard", 3_000_000, 22, 1, 3000)).expect("sample card");
     let fund = data.add_savings("Savings account", 3_500_000).expect("sample savings");
+    // Salary lands here semi-monthly; rent, bills and card payments go out of it.
+    let bpi = data
+        .add_debit(DebitInput { name: "BPI Debit".into(), paydays: vec![15, 30] }, 800_000, start.pred_opt().expect("valid date"))
+        .expect("sample debit");
     let emergency = data
         .add_goal(
             GoalInput {
@@ -103,16 +111,14 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                     category_id: cat,
                     date: month.day(day),
                     note: note.to_string(),
-                    account,
+                    account: account.filter(|a| *a != bpi),
                     goal: None,
+                    debit: account.filter(|a| *a == bpi),
                 });
             }
         };
-        add(1, 1_200_000, 1, "Rent", None);
-        add(5, rng.range(180_000, 260_000), 4, "Electricity & water", None);
-        add(8, 129_900, 4, "Internet", Some(visa));
-        add(12, 59_900, 4, "Phone plan", Some(visa));
-        add(15, 54_900, 7, "Streaming subscriptions", Some(master));
+        add(1, 1_200_000, 1, "Rent", Some(bpi));
+        add(5, rng.range(180_000, 260_000), 4, "Electricity & water", Some(bpi));
         // Wants run hotter in the current month so the suggestions have something to say.
         let hot = if month == now { 2 } else { 1 };
         for day in 1..=last_day {
@@ -129,7 +135,7 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                 add(day, rng.range(15_000, if weekend { 60_000 } else { 35_000 }), 5, "Lunch / dinner out", card);
             }
             if rng.chance(40) {
-                add(day, rng.range(9_000, 18_000), 5, "Coffee & snacks", None);
+                add(day, rng.range(9_000, 18_000), 5, "Coffee & snacks", Some(bpi));
             }
             if rng.chance(if weekend { 18 * hot } else { 5 * hot }) {
                 add(day, rng.range(30_000, 180_000), 6, "Online order", Some(master));
@@ -138,7 +144,7 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                 add(day, rng.range(25_000, 90_000), 7, "Movies / games / outings", Some(visa));
             }
             if rng.chance(3) {
-                add(day, rng.range(20_000, 80_000), 8, "Pharmacy", None);
+                add(day, rng.range(20_000, 80_000), 8, "Pharmacy", Some(bpi));
             }
             if rng.chance(4) {
                 add(day, rng.range(10_000, 50_000), 9, "Misc", None);
@@ -155,6 +161,7 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                     note: String::new(),
                     account: Some(fund),
                     goal: Some(goal),
+                    debit: Some(bpi),
                 });
             }
         }
@@ -167,9 +174,30 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                 note: "Side gig".to_string(),
                 account: None,
                 goal: None,
+                debit: Some(bpi),
             });
         }
     }
+
+    // Fixed monthly charges, recorded automatically on their billing day.
+    for (name, amount, day, cat, card) in [
+        ("Internet", 129_900, 8, 4, Some(visa)),
+        ("Phone plan", 59_900, 12, 4, Some(visa)),
+        ("Netflix", 54_900, 15, 7, Some(master)),
+        ("Spotify", 19_400, 22, 7, Some(master)),
+        ("YouTube Premium", 15_900, 27, 7, None),
+    ] {
+        let _ = data.add_subscription(SubscriptionInput {
+            name: name.into(),
+            amount,
+            billing_day: day,
+            category_id: cat,
+            account: card,
+            start,
+            debit: if card.is_none() { Some(bpi) } else { None },
+        });
+    }
+    data.sync_subscriptions(today);
 
     // Pay every statement in full on its due date, oldest first.
     let mut dues: Vec<(NaiveDate, u64)> = months
@@ -190,6 +218,7 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                 note: String::new(),
                 account: Some(card_id),
                 goal: None,
+                debit: Some(bpi),
             });
         }
     }
