@@ -56,10 +56,15 @@ pub fn Suggestions() -> Element {
             }
 
             div { class: "board",
-                section { class: "panel span-7",
-                    header { class: "panel-head", h2 { class: "panel-title", "For this month" } }
-                    div { class: "insight-list",
-                        {insights.iter().enumerate().map(|(i, ins)| rsx! { InsightItem { key: "{i}", insight: ins.clone() } })}
+                div { class: "span-7 stack",
+                    if month == YearMonth::of(today) {
+                        AiPanel {}
+                    }
+                    section { class: "panel",
+                        header { class: "panel-head", h2 { class: "panel-title", "For this month" } }
+                        div { class: "insight-list",
+                            {insights.iter().enumerate().map(|(i, ins)| rsx! { InsightItem { key: "{i}", insight: ins.clone() } })}
+                        }
                     }
                 }
 
@@ -149,6 +154,93 @@ pub fn Suggestions() -> Element {
                     } else {
                         div { class: "empty-chart", p { "Your monthly history builds up here." } }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// An on-demand review of the current month by an AI model.
+#[component]
+fn AiPanel() -> Element {
+    let store = use_store();
+    let mut status = store.ai_status;
+    let mut checked = use_signal(|| status.peek().is_some());
+    use_hook(move || {
+        spawn(async move {
+            if status.peek().is_none() {
+                status.set(crate::bridge::ai_status().await);
+            }
+            checked.set(true);
+        })
+    });
+    let today = (store.today)();
+    let busy = (store.ai_busy)();
+    let error = (store.ai_error)();
+    let data = store.data.read();
+    let review = data.ai_review.clone().filter(|r| r.month == YearMonth::of(today));
+    let insights: Vec<_> = review
+        .as_ref()
+        .map(|r| r.suggestions.iter().map(|s| s.to_insight(&data)).collect())
+        .unwrap_or_default();
+    drop(data);
+    let in_app = crate::bridge::in_tauri();
+
+    rsx! {
+        section { class: "panel ai-panel", "aria-busy": "{busy}",
+            header { class: "panel-head",
+                div {
+                    h2 { class: "panel-title", Svg { icon: Icon::Sparkle, size: 18 } "AI review" }
+                    p { class: "panel-sub",
+                        if let Some(r) = &review {
+                            "Reviewed {r.created.format(\"%b %-d\")} by {r.model}. Refresh after you've logged more."
+                        } else {
+                            "A second opinion on this month that weighs your bills, budget and goals together."
+                        }
+                    }
+                }
+                if in_app && status().is_some_and(|s| s.configured) {
+                    button {
+                        class: if review.is_some() { "btn ghost" } else { "btn primary" },
+                        disabled: busy,
+                        onclick: move |_| store.request_ai_review(),
+                        if busy {
+                            "Reviewing…"
+                        } else if review.is_some() {
+                            "Refresh"
+                        } else {
+                            "Review my month"
+                        }
+                    }
+                }
+            }
+            if busy {
+                p { class: "ai-working", role: "status",
+                    span { class: "spinner", "aria-hidden": "true" }
+                    "Reading your month. This takes up to a minute."
+                }
+            }
+            if let Some(msg) = error {
+                p { class: "form-error", role: "alert", Svg { icon: Icon::Alert, size: 16 } "{msg}" }
+            }
+            if let Some(r) = &review {
+                p { class: "ai-summary", "{r.summary}" }
+                div { class: "insight-list",
+                    {insights.iter().enumerate().map(|(i, ins)| rsx! { InsightItem { key: "ai{i}", insight: ins.clone() } })}
+                }
+            } else if !in_app {
+                p { class: "muted", "AI review works in the desktop app, which keeps your API key." }
+            } else if !checked() {
+                p { class: "muted", "Checking…" }
+            } else if let Some(s) = status().filter(|s| !s.configured) {
+                p { class: "muted",
+                    "Add a line OPENAI_API_KEY=your-key to "
+                    code { "{s.key_file}" }
+                    ", then reopen Runway."
+                }
+            } else if !busy {
+                p { class: "muted",
+                    "Sends your monthly totals, card, debit, goal and subscription figures to OpenAI. Transaction notes stay on this computer. Each review costs about one or two US cents."
                 }
             }
         }
