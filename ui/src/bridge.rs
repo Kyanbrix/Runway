@@ -78,6 +78,32 @@ pub async fn data_location() -> String {
     }
 }
 
+/// Whether the desktop shell has an AI key, and which model it uses.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct AiStatus {
+    pub configured: bool,
+    pub model: String,
+    pub key_file: String,
+}
+
+/// `None` outside the desktop app: AI calls need the shell, which holds the key.
+pub async fn ai_status() -> Option<AiStatus> {
+    if !in_tauri() {
+        return None;
+    }
+    let value = invoke("ai_status", JsValue::NULL).await.ok()?;
+    let json = js_sys::JSON::stringify(&value).ok()?.as_string()?;
+    serde_json::from_str(&json).ok()
+}
+
+/// Sends a request body to the AI service and returns its raw reply.
+pub async fn ai_review(body: &str) -> Result<String, String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("body"), &JsValue::from_str(body)).map_err(js_error)?;
+    let value = invoke("ai_review", args.into()).await.map_err(js_error)?;
+    value.as_string().ok_or_else(|| "The AI service sent nothing back.".to_string())
+}
+
 /// Today's date in the user's local time zone.
 pub fn today() -> NaiveDate {
     let d = js_sys::Date::new_0();
