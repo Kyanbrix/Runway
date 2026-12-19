@@ -158,6 +158,7 @@ mod tests {
             note: String::new(),
         account: None,
         goal: None,
+        debit: None,
         })
         .unwrap();
         let shifted = suggest_budgets(&data, YearMonth::new(2026, 12));
