@@ -247,7 +247,7 @@ fn reminders_available() -> bool {
 /// the main thread.
 #[tauri::command]
 async fn reminders_schedule(app: tauri::AppHandle, reminders: Vec<reminders::ReminderIn>) -> Result<bool, String> {
-    reminders::schedule(&app, reminders)
+    reminders::schedule(&app, &data_dir(&app)?, reminders)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
