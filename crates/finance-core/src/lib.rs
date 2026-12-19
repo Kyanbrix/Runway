@@ -3,8 +3,10 @@
 //! WebAssembly) and the Tauri shell both depend on this crate.
 
 pub mod accounts;
+pub mod ai;
 pub mod analysis;
 pub mod budget;
+pub mod debit;
 pub mod goals;
 pub mod insights;
 pub mod model;
@@ -12,9 +14,16 @@ pub mod money;
 pub mod month;
 pub mod persist;
 pub mod sample;
+pub mod subscriptions;
 
-pub use accounts::{CardStatus, HEALTHY_UTILIZATION, SavingsStatus, card_statuses, savings_statuses};
+pub use accounts::{
+    Bill, BillStatus, CardStatus, HEALTHY_UTILIZATION, SavingsStatus, bill_waiting_on, bill_waiting_when_added, card_bills,
+    card_statuses, savings_statuses,
+};
 pub use analysis::{CategorySpend, MonthSummary, MonthTiming, MonthTotal, Pace, month_totals};
+pub use subscriptions::{Subscription, SubscriptionInput, UpcomingCharge};
+pub use ai::{AiReview, AiSuggestion};
+pub use debit::{DebitAccount, DebitInput, DebitStatus, debit_statuses};
 pub use goals::{GoalState, GoalStatus, goal_statuses, monthly_need};
 pub use budget::{Split, split_income, suggest_budgets};
 pub use insights::{
