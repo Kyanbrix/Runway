@@ -931,6 +931,8 @@ select { cursor: pointer; }
   color: var(--hero-fill);
 }
 .account-icon.savings, .account-icon.goal { background: var(--accent-soft); color: var(--accent); }
+.account-icon.debit { background: var(--accent); color: var(--accent-ink); }
+.big-figure.negative, .money-amount.negative { color: var(--critical-text); }
 .account-balance, .goal-amounts { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .big-figure { font-size: 26px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; }
 .goal-pct { margin-left: auto; font-weight: 700; color: var(--ink-2); }
@@ -1007,6 +1009,33 @@ select { cursor: pointer; }
 .money-meta.overdue { color: var(--critical-text); font-weight: 650; }
 .money-row .meter { grid-column: 1 / -1; height: 6px; }
 
+/* ---------- Card bills ---------- */
+.bill {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  min-width: 0;
+}
+.bill-head { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.bill-pick { flex: 1 1 100%; }
+.bill-pick select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.bill-head .tag { margin: 0; }
+.bill .account-facts > div:first-child { border-top: 0; }
+.bill-note { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--ink-2); }
+
+/* ---------- Subscriptions ---------- */
+
+.sub-side { display: grid; justify-items: end; gap: 2px; }
+.sub-next { font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.tx-row.paused .tx-title, .tx-row.paused .tx-amount { color: var(--ink-3); }
+.tx-row.paused .swatch { opacity: 0.45; }
+.check { display: flex; align-items: flex-start; gap: 10px; font-size: 14.5px; cursor: pointer; }
+.check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.field-hint.block { display: block; margin-top: 2px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
@@ -1061,3 +1090,52 @@ select { cursor: pointer; }
   .plan-preview div:nth-child(3) { border-left: 0; }
   .plan-preview div:nth-child(n + 3) { border-top: 1px solid var(--line); }
 }
+
+/* ---------- Debit cards ---------- */
+
+.cover-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  border-left: 3px solid var(--good);
+  background: var(--accent-soft);
+}
+.cover-note.short { border-left-color: var(--warning); background: var(--warning-soft); }
+.cover-note > svg { flex: none; margin-top: 2px; color: var(--good-text); }
+.cover-note.short > svg { color: var(--warning-text); }
+.cover-note > div { flex: 1; min-width: 0; }
+.cover-note .btn { flex: none; align-self: center; }
+.cover-title { margin: 0; font-weight: 650; }
+.cover-detail { margin: 2px 0 0; color: var(--ink-2); font-size: 14px; }
+.chip-note { color: var(--ink-3); font-weight: 450; }
+.chip.on .chip-note { color: inherit; opacity: 0.8; }
+
+@media (max-width: 760px) {
+  .cover-note { flex-wrap: wrap; }
+  .cover-note .btn { margin-left: 30px; }
+}
+
+/* ---------- AI review ---------- */
+
+.ai-panel .panel-title { display: flex; align-items: center; gap: 8px; }
+.ai-panel .panel-title svg { color: var(--accent); }
+.ai-summary { margin: 0 0 12px; font-size: 16px; font-weight: 550; line-height: 1.45; }
+.ai-working { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; color: var(--ink-2); }
+.ai-panel code { font-size: 13px; overflow-wrap: anywhere; }
+.spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 2.4s; }
+}
+
