@@ -5,7 +5,7 @@ use chrono::NaiveDate;
 use dioxus::prelude::*;
 use finance_core::{
     PESO,
-    AppData, Insight, InsightAction, Severity, TxInput, TxKind, YearMonth, card_statuses,
+    AppData, Insight, InsightAction, Severity, TxInput, TxKind, YearMonth, card_statuses, debit_statuses,
     cents_to_input, parse_amount, sample_data,
 };
 
@@ -94,6 +94,7 @@ pub fn InsightItem(insight: Insight) -> Element {
         InsightAction::RecordPayment(_) => ("Record a payment", a),
         InsightAction::OpenAccounts => ("Open cards & savings", a),
         InsightAction::OpenGoals => ("Open goals", a),
+        InsightAction::OpenSubscriptions => ("Review subscriptions", a),
     });
     rsx! {
         article { class: "insight {class}",
@@ -121,6 +122,7 @@ pub fn InsightItem(insight: Insight) -> Element {
                                 })),
                                 InsightAction::OpenAccounts => store.go(Page::Accounts),
                                 InsightAction::OpenGoals => store.go(Page::Goals),
+                                InsightAction::OpenSubscriptions => store.go(Page::Subscriptions),
                             }
                         },
                         "{text}"
@@ -197,6 +199,14 @@ pub fn ConfirmDialog() -> Element {
                             ConfirmAction::DeleteGoal(id) => {
                                 store.update(|d| { let _ = d.delete_goal(id); });
                                 store.notify("Goal removed. The money stays in savings.", None);
+                            }
+                            ConfirmAction::DeleteSubscription(id) => {
+                                store.update(|d| { let _ = d.delete_subscription(id); });
+                                store.notify("Subscription removed. Charges already recorded stay in your expenses.", None);
+                            }
+                            ConfirmAction::DeleteDebit(id) => {
+                                store.update(|d| { let _ = d.delete_debit(id); });
+                                store.notify("Debit card removed. Its transactions now count as cash.", None);
                             }
                             ConfirmAction::LoadSample => {
                                 let today = (store.today)();
@@ -293,6 +303,21 @@ fn TxForm(mode: Editor) -> Element {
     let mut date = use_signal(|| existing.as_ref().map(|t| t.date).unwrap_or(default_date).to_string());
     let mut note = use_signal(|| existing.as_ref().map(|t| t.note.clone()).unwrap_or_default());
     let mut account = use_signal(|| init_account);
+    // Money moving to or from the bank defaults to where the salary lands
+    // (or the only debit card); purchases default to cash.
+    let init_debit = match &existing {
+        Some(t) => t.debit,
+        None => {
+            let data = store.data.peek();
+            let main = data.payday_account().or(data.debit_accounts.first()).map(|a| a.id);
+            match init_kind {
+                TxKind::Expense => None,
+                TxKind::Income => data.payday_account().map(|a| a.id),
+                _ => main,
+            }
+        }
+    };
+    let mut debit = use_signal(|| init_debit);
     let mut goal = use_signal(|| init_goal);
     let mut error = use_signal(|| None::<String>);
 
@@ -301,6 +326,10 @@ fn TxForm(mode: Editor) -> Element {
     let cards = data.cards.clone();
     let savings = data.savings.clone();
     let goals = data.goals.clone();
+    let debits: Vec<(u64, String, i64)> = debit_statuses(&data, today, YearMonth::of(today))
+        .into_iter()
+        .map(|a| (a.account_id, a.name, a.balance))
+        .collect();
     let card_status = match (kind(), account()) {
         (TxKind::CardPayment, Some(id)) => {
             card_statuses(&data, today, selected_month).into_iter().find(|c| c.card_id == id)
@@ -310,6 +339,18 @@ fn TxForm(mode: Editor) -> Element {
     drop(data);
     let cur = PESO;
     let is_edit = matches!(mode, Editor::Edit(_));
+    // Warn when money going out of a debit card is more than it holds.
+    let short_of = match (kind(), debit(), parse_amount(&amount())) {
+        (k, Some(id), Ok(cents))
+            if !is_edit
+                && cents > 0
+                && !matches!(k, TxKind::Income | TxKind::SavingsWithdrawal)
+                && (k != TxKind::Expense || account().is_none()) =>
+        {
+            debits.iter().find(|d| d.0 == id).filter(|d| cents > d.2).map(|d| (d.1.clone(), d.2))
+        }
+        _ => None,
+    };
     let k = kind();
     let title = match (is_edit, k) {
         (false, TxKind::Expense) => "Add expense".to_string(),
@@ -341,6 +382,7 @@ fn TxForm(mode: Editor) -> Element {
             note: note(),
             account: account(),
             goal: goal(),
+            debit: debit(),
         };
         let mut result = Ok(());
         match mode {
@@ -445,17 +487,32 @@ fn TxForm(mode: Editor) -> Element {
                             })}
                         }
                     }
-                    if !cards.is_empty() {
+                    if !cards.is_empty() || !debits.is_empty() {
                         fieldset { class: "field",
                             legend { class: "field-label", "Paid with" }
                             div { class: "chips",
                                 button {
                                     r#type: "button",
-                                    class: if account().is_none() { "chip on" } else { "chip" },
-                                    "aria-pressed": "{account().is_none()}",
-                                    onclick: move |_| account.set(None),
-                                    "Cash or debit"
+                                    class: if account().is_none() && debit().is_none() { "chip on" } else { "chip" },
+                                    "aria-pressed": "{account().is_none() && debit().is_none()}",
+                                    onclick: move |_| { account.set(None); debit.set(None); },
+                                    "Cash"
                                 }
+                                {debits.iter().map(|(id, name, _)| {
+                                    let id = *id;
+                                    let on = account().is_none() && debit() == Some(id);
+                                    rsx! {
+                                        button {
+                                            key: "d{id}",
+                                            r#type: "button",
+                                            class: if on { "chip on" } else { "chip" },
+                                            "aria-pressed": "{on}",
+                                            onclick: move |_| { account.set(None); debit.set(Some(id)); },
+                                            Svg { icon: Icon::Wallet, size: 15 }
+                                            "{name}"
+                                        }
+                                    }
+                                })}
                                 {cards.iter().map(|c| {
                                     let id = c.id;
                                     let on = account() == Some(id);
@@ -465,7 +522,7 @@ fn TxForm(mode: Editor) -> Element {
                                             r#type: "button",
                                             class: if on { "chip on" } else { "chip" },
                                             "aria-pressed": "{on}",
-                                            onclick: move |_| account.set(Some(id)),
+                                            onclick: move |_| { account.set(Some(id)); debit.set(None); },
                                             Svg { icon: Icon::Card, size: 15 }
                                             "{c.name}"
                                         }
@@ -557,6 +614,49 @@ fn TxForm(mode: Editor) -> Element {
                                 {goals.iter().map(|g| rsx! { option { key: "{g.id}", value: "{g.id}", "{g.name}" } })}
                             }
                         }
+                    }
+                }
+
+                if k != TxKind::Expense && !debits.is_empty() {
+                    fieldset { class: "field",
+                        legend { class: "field-label",
+                            match k {
+                                TxKind::Income => "Received in",
+                                TxKind::SavingsWithdrawal => "Moved into",
+                                _ => "Paid from",
+                            }
+                        }
+                        div { class: "chips",
+                            button {
+                                r#type: "button",
+                                class: if debit().is_none() { "chip on" } else { "chip" },
+                                "aria-pressed": "{debit().is_none()}",
+                                onclick: move |_| debit.set(None),
+                                "Cash"
+                            }
+                            {debits.iter().map(|(id, name, balance)| {
+                                let id = *id;
+                                let on = debit() == Some(id);
+                                rsx! {
+                                    button {
+                                        key: "d{id}",
+                                        r#type: "button",
+                                        class: if on { "chip on" } else { "chip" },
+                                        "aria-pressed": "{on}",
+                                        onclick: move |_| debit.set(Some(id)),
+                                        Svg { icon: Icon::Wallet, size: 15 }
+                                        "{name} "
+                                        span { class: "chip-note", "{cur.format_whole(*balance)}" }
+                                    }
+                                }
+                            })}
+                        }
+                    }
+                }
+                if let Some((name, balance)) = short_of {
+                    p { class: "inline-alert warning",
+                        Svg { icon: Icon::Alert, size: 16 }
+                        "That's more than {name} holds ({cur.format(balance)})."
                     }
                 }
 
