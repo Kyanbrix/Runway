@@ -78,6 +78,37 @@ pub fn statement_close(card: &CreditCard, due: NaiveDate) -> NaiveDate {
     }
 }
 
+/// If the card was added after a billing date but before that bill was due,
+/// returns that bill's (billing date, due date).
+pub fn bill_waiting_when_added(card: &CreditCard) -> Option<(NaiveDate, NaiveDate)> {
+    let due = due_on_or_after(card, card.opening_date);
+    let close = statement_close(card, due);
+    (close < card.opening_date).then_some((close, due))
+}
+
+/// The same check for a card that's still being filled in.
+pub fn bill_waiting_on(due_day: u8, statement_day: Option<u8>, added: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+    let card = CreditCard {
+        id: 0,
+        name: String::new(),
+        limit: 0,
+        due_day: due_day.clamp(1, 31),
+        statement_day: statement_day.map(|d| d.clamp(1, 31)),
+        apr_bps: 0,
+        opening_balance: 0,
+        opening_date: added,
+        opening_billed: None,
+    };
+    bill_waiting_when_added(&card)
+}
+
+/// The part of the opening balance that was on the bill already out when the
+/// card was added (see [`bill_waiting_when_added`]).
+fn opening_on_bill(card: &CreditCard) -> i64 {
+    let owed = card.opening_balance.max(0);
+    card.opening_billed.unwrap_or(owed).clamp(0, owed)
+}
+
 fn counts(card: &CreditCard, date: NaiveDate) -> bool {
     date >= card.opening_date
 }
@@ -107,9 +138,10 @@ pub fn balance_on(data: &AppData, card: &CreditCard, date: NaiveDate) -> i64 {
 pub fn amount_due(data: &AppData, card: &CreditCard, due: NaiveDate) -> i64 {
     let close = statement_close(card, due);
     if close < card.opening_date {
-        // The card was added mid-cycle: treat the opening balance as this statement.
+        // The card was added after this bill went out: only the part of the
+        // opening balance that was on it is due now.
         let (_, paid) = sums(data, card, |d| d <= due);
-        return (card.opening_balance - paid).max(0);
+        return (opening_on_bill(card) - paid).max(0);
     }
     let (_, paid_since) = sums(data, card, |d| d > close && d <= due);
     (balance_on(data, card, close) - paid_since).max(0)
@@ -117,7 +149,11 @@ pub fn amount_due(data: &AppData, card: &CreditCard, due: NaiveDate) -> i64 {
 
 pub fn card_status(data: &AppData, card: &CreditCard, today: NaiveDate, month: YearMonth) -> CardStatus {
     let balance = balance_on(data, card, today).max(0);
-    let next_due = due_on_or_after(card, today);
+    let mut next_due = due_on_or_after(card, today);
+    // A bill that's out and already paid in full is done: look at the next one.
+    if statement_close(card, next_due) <= today && amount_due(data, card, next_due).min(balance) == 0 {
+        next_due = due_on_or_after(card, next_due + Duration::days(1));
+    }
     let prev_due = due_before(card, today);
     let overdue = if prev_due >= card.opening_date {
         let unpaid = amount_due(data, card, prev_due);
@@ -154,6 +190,175 @@ pub fn card_status(data: &AppData, card: &CreditCard, today: NaiveDate, month: Y
 
 pub fn card_statuses(data: &AppData, today: NaiveDate, month: YearMonth) -> Vec<CardStatus> {
     data.cards.iter().map(|c| card_status(data, c, today, month)).collect()
+}
+
+/// How many bills `card_bills` returns at most, newest first.
+const MAX_BILLS: usize = 12;
+
+/// Where one bill stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BillStatus {
+    /// Not billed yet: still collecting purchases until the billing date.
+    Open,
+    /// Billed, the due date hasn't passed, and something is still left to pay.
+    Unpaid,
+    /// Paid in full by the due date (or nothing was owed).
+    Paid,
+    /// The due date passed and part of the bill is still unpaid.
+    Overdue,
+    /// Fully paid, but only after the due date.
+    PaidLate,
+}
+
+impl BillStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            BillStatus::Open => "Not billed yet",
+            BillStatus::Unpaid => "To pay",
+            BillStatus::Paid => "Paid",
+            BillStatus::Overdue => "Overdue",
+            BillStatus::PaidLate => "Paid late",
+        }
+    }
+}
+
+/// One billing cycle of a card: what was billed on the billing (statement)
+/// date and how much of it was paid by, and after, its due date.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bill {
+    /// Last day to pay this bill without interest.
+    pub due: NaiveDate,
+    /// When purchases are totaled into this bill (the statement date).
+    pub billing_date: NaiveDate,
+    /// First day of purchases on this bill: the day after the previous billing
+    /// date, never before the card's opening date. For a bill that only covers
+    /// the opening balance this is the opening date, after `billing_date`.
+    pub period_start: NaiveDate,
+    /// Purchases made from `period_start` to `billing_date`.
+    pub purchases: i64,
+    pub purchase_count: usize,
+    /// The statement balance on the billing date (a running total while the
+    /// bill is still open). Includes anything left over from earlier bills.
+    pub billed: i64,
+    /// Part of `billed` paid after the billing date and by the due date.
+    pub paid_on_time: i64,
+    /// Part of `billed` paid after the due date.
+    pub paid_late: i64,
+    /// Still to pay on this bill.
+    pub left: i64,
+    pub status: BillStatus,
+    /// The bill is the balance owed when the card was added to Runway.
+    pub opening_balance: bool,
+    /// Part of `billed` that was owed when the card was added (purchases made
+    /// before Runway knew about the card), on the first regular bill.
+    pub from_before: i64,
+}
+
+impl Bill {
+    pub fn paid(&self) -> i64 {
+        self.paid_on_time + self.paid_late
+    }
+
+    /// What this bill carries over from earlier bills (unpaid by its billing
+    /// date). Zero when earlier bills were paid off or overpaid.
+    pub fn carried_over(&self) -> i64 {
+        if self.opening_balance { 0 } else { (self.billed - self.purchases - self.from_before).max(0) }
+    }
+}
+
+fn bill_for(data: &AppData, card: &CreditCard, due: NaiveDate, today: NaiveDate, owed_now: i64) -> Bill {
+    let billing_date = statement_close(card, due);
+    let opening_balance = billing_date < card.opening_date;
+    let prev_close = statement_close(card, due_before(card, due));
+    let period_start = (prev_close + Duration::days(1)).max(card.opening_date);
+
+    // The first regular bill holds whatever of the opening balance wasn't on
+    // a bill that was already out when the card was added.
+    let from_before = if !opening_balance && period_start == card.opening_date && prev_close < card.opening_date {
+        let on_earlier = if bill_waiting_when_added(card).is_some() { opening_on_bill(card) } else { 0 };
+        (card.opening_balance.max(0) - on_earlier).max(0)
+    } else {
+        0
+    };
+    let (billed, paid_window) = if opening_balance {
+        let (_, paid) = sums(data, card, |d| d <= due);
+        (opening_on_bill(card), paid)
+    } else {
+        let (_, paid) = sums(data, card, |d| d > billing_date && d <= due);
+        (balance_on(data, card, billing_date).max(0), paid)
+    };
+    let paid_on_time = paid_window.clamp(0, billed);
+    let left_at_due = billed - paid_on_time; // == amount_due(data, card, due)
+
+    let (purchases, purchase_count) = data
+        .transactions
+        .iter()
+        .filter(|t| {
+            t.kind == TxKind::Expense
+                && t.account == Some(card.id)
+                && t.date >= period_start
+                && t.date <= billing_date
+        })
+        .fold((0, 0), |(sum, n), t| (sum + t.amount, n + 1));
+
+    let open = billing_date > today;
+    let past_due = today > due;
+    let paid_late = if past_due {
+        // Payments after the due date go to the oldest debt first, which is this.
+        let (_, late) = sums(data, card, |d| d > due && d <= today);
+        late.clamp(0, left_at_due)
+    } else {
+        0
+    };
+    let left = (left_at_due - paid_late).min(owed_now).max(0);
+    let status = if open {
+        BillStatus::Open
+    } else if !past_due {
+        if left > 0 { BillStatus::Unpaid } else { BillStatus::Paid }
+    } else if left_at_due == 0 {
+        BillStatus::Paid
+    } else if left > 0 {
+        BillStatus::Overdue
+    } else {
+        BillStatus::PaidLate
+    };
+
+    Bill {
+        due,
+        billing_date,
+        period_start,
+        purchases,
+        purchase_count,
+        billed,
+        paid_on_time,
+        paid_late,
+        left,
+        status,
+        opening_balance,
+        from_before,
+    }
+}
+
+/// A card's bills, newest first: the open cycle that is still collecting
+/// purchases, the bill due next, and past bills back to the card's opening date
+/// (at most twelve in all).
+pub fn card_bills(data: &AppData, card: &CreditCard, today: NaiveDate) -> Vec<Bill> {
+    let owed_now = balance_on(data, card, today).max(0);
+    // The newest bill is the first one, due today or later, still open on `today`.
+    let mut due = due_on_or_after(card, today);
+    while statement_close(card, due) <= today {
+        due = due_on_or_after(card, due + Duration::days(1));
+    }
+    let mut bills = Vec::new();
+    while bills.len() < MAX_BILLS && due >= card.opening_date {
+        let bill = bill_for(data, card, due, today, owed_now);
+        // Skip the empty bill before a card added with nothing owed on it.
+        if !(bill.opening_balance && bill.billed == 0) {
+            bills.push(bill);
+        }
+        due = due_before(card, due);
+    }
+    bills
 }
 
 pub fn savings_status(data: &AppData, account: &SavingsAccount, month: YearMonth) -> SavingsStatus {
@@ -209,6 +414,7 @@ mod tests {
                 apr_bps: 2400,
                 opening_balance,
                 opening_date: d(10, 1),
+                opening_billed: None,
             })
             .unwrap();
         (data, id)
@@ -223,8 +429,86 @@ mod tests {
             note: String::new(),
             account: Some(card),
             goal: None,
+            debit: None,
         })
             .unwrap();
+    }
+
+    /// Billing date the 10th, due the 20th, added Dec 19 with 7,246 owed.
+    fn added_between_billing_and_due(opening_billed: Option<i64>) -> (AppData, u64) {
+        let mut data = AppData::default();
+        let id = data
+            .add_card(CardInput {
+                name: "Mastercard".into(),
+                limit: 5_000_000,
+                due_day: 20,
+                statement_day: Some(10),
+                apr_bps: 0,
+                opening_balance: 724_600,
+                opening_date: d(12, 19),
+                opening_billed,
+            })
+            .unwrap();
+        (data, id)
+    }
+
+    #[test]
+    fn bill_already_paid_when_card_was_added() {
+        let (data, id) = added_between_billing_and_due(Some(0));
+        let card = data.card(id).unwrap();
+        assert_eq!(bill_waiting_when_added(card), Some((d(12, 10), d(12, 20))));
+        let s = card_status(&data, card, d(12, 19), YearMonth::new(2026, 12));
+        let jan20 = NaiveDate::from_ymd_opt(2027, 1, 20).unwrap();
+        assert_eq!(s.next_due, jan20);
+        assert!(s.statement_open);
+        assert_eq!(s.amount_due, 724_600);
+        assert_eq!(s.overdue, None);
+        let bills = card_bills(&data, card, d(12, 19));
+        assert_eq!(bills.len(), 1, "no empty Dec 20 bill: {bills:?}");
+        assert_eq!((bills[0].due, bills[0].status), (jan20, BillStatus::Open));
+        assert_eq!((bills[0].billed, bills[0].from_before, bills[0].carried_over()), (724_600, 724_600, 0));
+        // Still fine after Dec 20 passes: nothing overdue.
+        let later = card_status(&data, card, d(12, 22), YearMonth::new(2026, 12));
+        assert_eq!((later.overdue, later.next_due), (None, jan20));
+    }
+
+    #[test]
+    fn part_of_the_balance_still_on_the_bill() {
+        let (mut data, id) = added_between_billing_and_due(Some(200_000));
+        let card = data.card(id).unwrap().clone();
+        let s = card_status(&data, &card, d(12, 19), YearMonth::new(2026, 12));
+        assert_eq!((s.next_due, s.amount_due), (d(12, 20), 200_000));
+        // Paying it moves on to the January bill, which holds the rest.
+        tx(&mut data, TxKind::CardPayment, id, d(12, 19), 200_000);
+        let s = card_status(&data, &card, d(12, 19), YearMonth::new(2026, 12));
+        assert_eq!((s.next_due, s.amount_due), (NaiveDate::from_ymd_opt(2027, 1, 20).unwrap(), 524_600));
+        let bills = card_bills(&data, &card, d(12, 19));
+        assert_eq!(bills[0].from_before, 524_600);
+        assert_eq!(bills[1].status, BillStatus::Paid);
+        // Unpaid, it carries over onto the January bill as left over.
+        let (data, id) = added_between_billing_and_due(Some(200_000));
+        let jan = card_bills(&data, data.card(id).unwrap(), NaiveDate::from_ymd_opt(2027, 1, 11).unwrap());
+        let jan20 = jan.iter().find(|b| b.due == NaiveDate::from_ymd_opt(2027, 1, 20).unwrap()).unwrap();
+        assert_eq!((jan20.billed, jan20.from_before, jan20.carried_over()), (724_600, 524_600, 200_000));
+        // Older data without the answer keeps treating it all as billed.
+        let (data, id) = added_between_billing_and_due(None);
+        let s = card_status(&data, data.card(id).unwrap(), d(12, 19), YearMonth::new(2026, 12));
+        assert_eq!((s.next_due, s.amount_due), (d(12, 20), 724_600));
+    }
+
+    #[test]
+    fn paid_statement_moves_on_to_the_next_bill() {
+        let (mut data, id) = setup(0);
+        tx(&mut data, TxKind::Expense, id, d(11, 20), 100_000); // billed Nov 25, due Dec 15
+        tx(&mut data, TxKind::Expense, id, d(11, 28), 30_000); // next bill
+        let card = data.card(id).unwrap().clone();
+        let before = card_status(&data, &card, d(12, 1), YearMonth::new(2026, 12));
+        assert_eq!((before.next_due, before.amount_due), (d(12, 15), 100_000));
+        tx(&mut data, TxKind::CardPayment, id, d(12, 2), 100_000);
+        let after = card_status(&data, &card, d(12, 2), YearMonth::new(2026, 12));
+        assert_eq!(after.next_due, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap());
+        assert!(after.statement_open);
+        assert_eq!(after.amount_due, 30_000);
     }
 
     #[test]
@@ -302,6 +586,156 @@ mod tests {
         assert_eq!(statement_close(&card, d(12, 15)), d(11, 24));
     }
 
+    fn bill(data: &AppData, id: u64, today: NaiveDate, due: NaiveDate) -> Bill {
+        let card = data.card(id).unwrap();
+        card_bills(data, card, today).into_iter().find(|b| b.due == due).expect("bill listed")
+    }
+
+    #[test]
+    fn bill_paid_by_due_date() {
+        let (mut data, id) = setup(0);
+        tx(&mut data, TxKind::Expense, id, d(10, 20), 100_000);
+        tx(&mut data, TxKind::CardPayment, id, d(11, 10), 100_000);
+        let card = data.card(id).unwrap();
+        let bills = card_bills(&data, card, d(11, 20));
+        // Open Dec 15 cycle, then the Nov 15 bill; the empty bill before opening is skipped.
+        assert_eq!(bills.iter().map(|b| b.due).collect::<Vec<_>>(), vec![d(12, 15), d(11, 15)]);
+        let b = &bills[1];
+        assert_eq!(b.billing_date, d(10, 25));
+        assert_eq!(b.period_start, d(10, 1));
+        assert_eq!((b.purchases, b.purchase_count), (100_000, 1));
+        assert_eq!((b.billed, b.paid_on_time, b.paid_late, b.left), (100_000, 100_000, 0, 0));
+        assert_eq!(b.status, BillStatus::Paid);
+        assert_eq!(b.paid(), 100_000);
+    }
+
+    #[test]
+    fn bill_overdue_after_partial_late_payment() {
+        let (mut data, id) = setup(0);
+        tx(&mut data, TxKind::Expense, id, d(10, 20), 100_000);
+        tx(&mut data, TxKind::CardPayment, id, d(11, 18), 30_000);
+        let b = bill(&data, id, d(11, 20), d(11, 15));
+        assert_eq!((b.billed, b.paid_on_time, b.paid_late, b.left), (100_000, 0, 30_000, 70_000));
+        assert_eq!(b.status, BillStatus::Overdue);
+        assert_eq!(b.status.label(), "Overdue");
+    }
+
+    #[test]
+    fn bill_paid_late() {
+        let (mut data, id) = setup(0);
+        tx(&mut data, TxKind::Expense, id, d(10, 20), 100_000);
+        tx(&mut data, TxKind::CardPayment, id, d(11, 10), 40_000);
+        tx(&mut data, TxKind::CardPayment, id, d(11, 18), 60_000);
+        let b = bill(&data, id, d(11, 20), d(11, 15));
+        assert_eq!((b.paid_on_time, b.paid_late, b.left), (40_000, 60_000, 0));
+        assert_eq!(b.status, BillStatus::PaidLate);
+    }
+
+    #[test]
+    fn open_cycle_collects_new_purchases() {
+        let (mut data, id) = setup(0);
+        tx(&mut data, TxKind::Expense, id, d(11, 20), 100_000); // billed Nov 25, due Dec 15
+        tx(&mut data, TxKind::Expense, id, d(11, 28), 40_000); // open cycle, billed Dec 25
+        let card = data.card(id).unwrap();
+        let bills = card_bills(&data, card, d(12, 1));
+        let open = &bills[0];
+        assert_eq!(open.due, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap());
+        assert_eq!(open.billing_date, d(12, 25));
+        assert_eq!(open.period_start, d(11, 26));
+        assert_eq!(open.status, BillStatus::Open);
+        assert_eq!((open.purchases, open.purchase_count), (40_000, 1));
+        // The Dec 15 bill isn't paid yet, so the running total carries it.
+        assert_eq!((open.billed, open.carried_over()), (140_000, 100_000));
+        let next = &bills[1];
+        assert_eq!(next.due, d(12, 15));
+        assert_eq!(next.status, BillStatus::Unpaid);
+        assert_eq!((next.billed, next.left), (100_000, 100_000));
+    }
+
+    #[test]
+    fn first_bill_covers_opening_balance() {
+        let (mut data, id) = setup(250_000);
+        let b = bill(&data, id, d(10, 5), d(10, 15));
+        assert!(b.opening_balance);
+        assert_eq!(b.billing_date, d(9, 25));
+        assert_eq!((b.billed, b.purchases, b.left), (250_000, 0, 250_000));
+        assert_eq!(b.status, BillStatus::Unpaid);
+        assert_eq!(b.carried_over(), 0);
+
+        tx(&mut data, TxKind::CardPayment, id, d(10, 10), 250_000);
+        let b = bill(&data, id, d(10, 12), d(10, 15));
+        assert_eq!((b.paid_on_time, b.left), (250_000, 0));
+        assert_eq!(b.status, BillStatus::Paid);
+        assert_eq!(bill(&data, id, d(10, 12), d(11, 15)).billed, 0);
+    }
+
+    #[test]
+    fn bills_without_statement_day_close_three_weeks_before_due() {
+        let (mut data, id) = setup(0);
+        data.cards[0].statement_day = None;
+        tx(&mut data, TxKind::Expense, id, d(11, 20), 100_000);
+        let card = data.card(id).unwrap();
+        let bills = card_bills(&data, card, d(12, 1));
+        assert_eq!(bills[0].due, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap());
+        assert_eq!(bills[0].billing_date, d(12, 25));
+        assert_eq!(bills[0].status, BillStatus::Open);
+        let b = &bills[1];
+        assert_eq!((b.due, b.billing_date, b.period_start), (d(12, 15), d(11, 24), d(10, 26)));
+        assert_eq!((b.billed, b.purchase_count, b.status), (100_000, 1, BillStatus::Unpaid));
+    }
+
+    #[test]
+    fn bills_are_capped_and_newest_first() {
+        let (mut data, id) = setup(0);
+        data.cards[0].opening_date = d(1, 1);
+        let card = data.card(id).unwrap();
+        let bills = card_bills(&data, card, NaiveDate::from_ymd_opt(2027, 6, 1).unwrap());
+        assert_eq!(bills.len(), MAX_BILLS);
+        assert!(bills.windows(2).all(|w| w[0].due > w[1].due));
+    }
+
+    /// Every day across a few months, the bills agree with `card_status`.
+    #[test]
+    fn bills_agree_with_card_status() {
+        let check = |data: &AppData, today: NaiveDate| {
+            for card in &data.cards {
+                let s = card_status(data, card, today, YearMonth::of(today));
+                let bills = card_bills(data, card, today);
+                match bills.iter().find(|b| b.due == s.next_due) {
+                    Some(b) => {
+                        assert_eq!(b.left, s.amount_due, "{} due {} on {today}", card.name, b.due);
+                        assert_eq!(b.status == BillStatus::Open, s.statement_open);
+                        assert_eq!(b.billing_date, s.statement_close);
+                    }
+                    None => assert_eq!(s.amount_due, 0),
+                }
+                let prev = due_before(card, today);
+                let prev_bill = bills.iter().find(|b| b.due == prev);
+                match s.overdue {
+                    Some((due, amount)) => {
+                        let b = prev_bill.expect("overdue bill listed");
+                        assert_eq!((b.due, b.left, b.status), (due, amount, BillStatus::Overdue));
+                    }
+                    None => assert!(prev_bill.is_none_or(|b| b.status != BillStatus::Overdue)),
+                }
+            }
+        };
+
+        let (mut data, id) = setup(120_000);
+        tx(&mut data, TxKind::Expense, id, d(10, 3), 50_000);
+        tx(&mut data, TxKind::Expense, id, d(10, 26), 80_000);
+        tx(&mut data, TxKind::CardPayment, id, d(10, 14), 100_000);
+        tx(&mut data, TxKind::CardPayment, id, d(11, 20), 90_000);
+        tx(&mut data, TxKind::Expense, id, d(12, 2), 30_000);
+        tx(&mut data, TxKind::CardPayment, id, d(12, 15), 10_000);
+        let sample = crate::sample::sample_data(d(12, 19));
+        for offset in 0..150 {
+            let today = d(10, 1) + Duration::days(offset);
+            check(&data, today);
+            check(&sample, today);
+        }
+    }
+
     #[test]
     fn savings_balance_and_month_moves() {
         let mut data = AppData::default();
@@ -319,6 +753,7 @@ mod tests {
                 note: String::new(),
                 account: Some(id),
                 goal: None,
+                debit: None,
             })
             .unwrap();
         }
