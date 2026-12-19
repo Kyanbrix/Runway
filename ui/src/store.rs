@@ -13,6 +13,7 @@ pub enum Page {
     Overview,
     Transactions,
     Budgets,
+    Subscriptions,
     Accounts,
     Goals,
     Suggestions,
@@ -20,10 +21,11 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::Overview,
         Page::Transactions,
         Page::Budgets,
+        Page::Subscriptions,
         Page::Accounts,
         Page::Goals,
         Page::Suggestions,
@@ -35,6 +37,7 @@ impl Page {
         match self {
             Page::Transactions => "Activity",
             Page::Accounts => "Cards",
+            Page::Subscriptions => "Subs",
             Page::Suggestions => "Tips",
             other => other.label(),
         }
@@ -45,6 +48,7 @@ impl Page {
             Page::Overview => "Overview",
             Page::Transactions => "Transactions",
             Page::Budgets => "Budgets",
+            Page::Subscriptions => "Subscriptions",
             Page::Accounts => "Cards & savings",
             Page::Goals => "Goals",
             Page::Suggestions => "Suggestions",
@@ -86,6 +90,8 @@ pub enum ConfirmAction {
     DeleteCard(u64),
     DeleteSavings(u64),
     DeleteGoal(u64),
+    DeleteSubscription(u64),
+    DeleteDebit(u64),
     LoadSample,
     EraseAll,
 }
@@ -111,6 +117,11 @@ pub struct Store {
     pub confirm: Signal<Option<ConfirmRequest>>,
     /// Category preselected on the Transactions page (set from other pages).
     pub category_filter: Signal<Option<u64>>,
+    /// AI review availability (`None` until checked, or outside the desktop app).
+    pub ai_status: Signal<Option<bridge::AiStatus>>,
+    /// An AI review is being prepared.
+    pub ai_busy: Signal<bool>,
+    pub ai_error: Signal<Option<String>>,
     toast_seq: Signal<u64>,
 }
 
@@ -128,6 +139,9 @@ impl Store {
             toast: Signal::new(None),
             confirm: Signal::new(None),
             category_filter: Signal::new(None),
+            ai_status: Signal::new(None),
+            ai_busy: Signal::new(false),
+            ai_error: Signal::new(None),
             toast_seq: Signal::new(0),
         }
     }
@@ -153,6 +167,32 @@ impl Store {
                 Ok(()) => self.save_error.set(None),
                 Err(e) => self.save_error.set(Some(e)),
             }
+        });
+    }
+
+    /// Asks the AI to review the current month and saves the result. Runs
+    /// outside any screen so leaving the page doesn't throw away a paid answer.
+    pub fn request_ai_review(mut self) {
+        if *self.ai_busy.peek() {
+            return;
+        }
+        let today = *self.today.peek();
+        let model = self.ai_status.peek().as_ref().map(|s| s.model.clone()).unwrap_or_else(|| finance_core::ai::DEFAULT_MODEL.into());
+        let body = finance_core::ai::request_body(&self.data.peek(), today, &model).to_string();
+        self.ai_busy.set(true);
+        self.ai_error.set(None);
+        spawn_forever(async move {
+            let result = bridge::ai_review(&body).await.and_then(|raw| finance_core::ai::parse_response(&raw, today));
+            match result {
+                Ok(review) => {
+                    self.update(|d| d.ai_review = Some(review));
+                    if *self.page.peek() != Page::Suggestions {
+                        self.notify("Your AI review is ready in Suggestions.", None);
+                    }
+                }
+                Err(e) => self.ai_error.set(Some(e)),
+            }
+            self.ai_busy.set(false);
         });
     }
 
