@@ -54,6 +54,21 @@ fn App() -> Element {
         });
     });
 
+    // Record subscription charges whose billing day has come: on open, and
+    // again whenever the date changes while the app stays open.
+    use_effect(move || {
+        let today = (store.today)();
+        if (store.load)() != LoadState::Ready {
+            return;
+        }
+        if store.data.peek().due_subscription_charges(today).is_empty() {
+            return;
+        }
+        let mut charged = Vec::new();
+        store.update(|d| charged = d.sync_subscriptions(today));
+        store.notify(subscription_message(&charged), None);
+    });
+
     // Apply the theme to <html> so the whole window follows it.
     use_effect(move || {
         let dark = match store.data.read().settings.theme {
@@ -87,6 +102,20 @@ fn App() -> Element {
     }
 }
 
+/// "Added Netflix to your expenses." / "Added 3 subscription charges: Netflix, Spotify…"
+pub fn subscription_message(charged: &[String]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for n in charged {
+        if !names.contains(&n.as_str()) {
+            names.push(n);
+        }
+    }
+    match charged.len() {
+        1 => format!("Added the {} charge to your expenses.", charged[0]),
+        n => format!("Added {n} subscription charges to your expenses: {}.", names.join(", ")),
+    }
+}
+
 #[component]
 fn LoadError(msg: String) -> Element {
     rsx! {
@@ -108,6 +137,7 @@ fn icon_for(page: Page) -> Icon {
         Page::Overview => Icon::Overview,
         Page::Transactions => Icon::List,
         Page::Budgets => Icon::Target,
+        Page::Subscriptions => Icon::Repeat,
         Page::Accounts => Icon::Card,
         Page::Goals => Icon::Flag,
         Page::Suggestions => Icon::Bulb,
@@ -183,6 +213,7 @@ fn Shell() -> Element {
                     Page::Overview => rsx! { pages::overview::Overview {} },
                     Page::Transactions => rsx! { pages::transactions::Transactions {} },
                     Page::Budgets => rsx! { pages::budgets::Budgets {} },
+                    Page::Subscriptions => rsx! { pages::subscriptions::Subscriptions {} },
                     Page::Accounts => rsx! { pages::accounts::Accounts {} },
                     Page::Goals => rsx! { pages::goals::Goals {} },
                     Page::Suggestions => rsx! { pages::suggestions::Suggestions {} },
