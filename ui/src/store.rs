@@ -32,12 +32,13 @@ pub enum Page {
     Accounts,
     Goals,
     Year,
+    Currency,
     Assistant,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Overview,
         Page::Transactions,
         Page::Budgets,
@@ -45,6 +46,7 @@ impl Page {
         Page::Accounts,
         Page::Goals,
         Page::Year,
+        Page::Currency,
         Page::Assistant,
         Page::Settings,
     ];
@@ -70,6 +72,7 @@ impl Page {
             Page::Accounts => "Cards & savings",
             Page::Goals => "Goals",
             Page::Year => "Year in spending",
+            Page::Currency => "Currency",
             Page::Assistant => "AI assistant",
             Page::Settings => "Settings",
         }

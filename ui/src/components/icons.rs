@@ -38,6 +38,7 @@ pub enum Icon {
     Refresh,
     Pie,
     Phone,
+    Exchange,
 }
 
 impl Icon {
@@ -121,6 +122,7 @@ impl Icon {
                 "M14 14h6v6h-6z",
             ],
             Icon::Repeat => &["M17 2l4 4-4 4", "M3 11V9a3 3 0 0 1 3-3h15", "M7 22l-4-4 4-4", "M21 13v2a3 3 0 0 1-3 3H3"],
+            Icon::Exchange => &["M4 8h15", "M15 4l4 4-4 4", "M20 16H5", "M9 12l-4 4 4 4"],
             Icon::ArrowDown => &["M12 5v14", "M19 12l-7 7-7-7"],
             Icon::ArrowUp => &["M12 19V5", "M5 12l7-7 7 7"],
             Icon::Calendar => &["M4 6h16v14H4z", "M4 10h16", "M8 3v4", "M16 3v4"],

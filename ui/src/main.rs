@@ -2,6 +2,7 @@
 
 mod bridge;
 mod components;
+mod fx_client;
 mod pages;
 mod store;
 
@@ -230,6 +231,7 @@ fn icon_for(page: Page) -> Icon {
         Page::Accounts => Icon::Card,
         Page::Goals => Icon::Flag,
         Page::Year => Icon::Pie,
+        Page::Currency => Icon::Exchange,
         Page::Assistant => Icon::Sparkle,
         Page::Settings => Icon::Settings,
     }
@@ -308,6 +310,7 @@ fn Shell() -> Element {
                     Page::Accounts => rsx! { pages::accounts::Accounts {} },
                     Page::Goals => rsx! { pages::goals::Goals {} },
                     Page::Year => rsx! { pages::year::Year {} },
+                    Page::Currency => rsx! { pages::currency::Currency {} },
                     Page::Assistant => rsx! { pages::assistant::Assistant {} },
                     Page::Settings => rsx! { pages::settings::Settings {} },
                 }

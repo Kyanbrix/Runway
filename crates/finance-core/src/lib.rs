@@ -10,6 +10,7 @@ pub mod analysis;
 pub mod auth;
 pub mod budget;
 pub mod debit;
+pub mod fx;
 pub mod goals;
 pub mod insights;
 pub mod installments;

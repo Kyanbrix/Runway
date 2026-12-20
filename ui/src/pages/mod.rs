@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod assistant;
 pub mod budgets;
+pub mod currency;
 pub mod goals;
 pub mod onboarding;
 pub mod overview;

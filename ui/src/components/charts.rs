@@ -2,6 +2,7 @@
 //! pixels, so text stays the same size at every window width.
 
 use dioxus::prelude::*;
+use finance_core::fx::{DayRate, format_rate, series_stats};
 use finance_core::{Currency, PESO};
 
 use super::icons::{Icon, Svg};
@@ -425,6 +426,85 @@ pub fn PaceLine(
                     let bw = pw / days_f;
                     rsx! {
                         rect { key: "{i}", class: "hit", x: "{x0}", y: "{mt}", width: "{bw}", height: "{ph}",
+                            onmouseenter: move |_| hover.set(Some(i)) }
+                    }
+                })}
+            }
+            if let Some((tx, ty, lines)) = tooltip {
+                Tooltip { x: tx, y: ty, width: w, lines }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// An exchange rate over time (the Currency page).
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn RateLine(points: Vec<DayRate>, label: String) -> Element {
+    let mut width = use_width();
+    let mut hover = use_signal(|| None::<usize>);
+    let w = width().max(260.0);
+    let (ml, mr, mt, mb) = (58.0, 16.0, 18.0, 26.0);
+    let pw = w - ml - mr;
+    let ph = HEIGHT - mt - mb;
+    let n = points.len();
+    let Some(stats) = series_stats(&points) else {
+        return rsx! { p { class: "muted chart-empty", "No rates for this period." } };
+    };
+    // The rate moves within a narrow band: scale to it, not from zero.
+    let pad = ((stats.high - stats.low) * 0.08).max(stats.high.abs() * 0.002);
+    let (ymin, ymax) = (stats.low - pad, stats.high + pad);
+    let x = |i: usize| if n == 1 { ml + pw / 2.0 } else { ml + i as f64 / (n - 1) as f64 * pw };
+    let y = |v: f64| mt + ph - (v - ymin) / (ymax - ymin) * ph;
+    let mut line = String::new();
+    for (i, p) in points.iter().enumerate() {
+        line.push_str(&format!("{}{},{} ", if i == 0 { "M" } else { "L" }, x(i), y(p.rate)));
+    }
+    let area = format!("{line}L{},{} L{},{} Z", x(n - 1), mt + ph, x(0), mt + ph);
+    let ticks = [stats.low, (stats.low + stats.high) / 2.0, stats.high];
+    let mut x_labels = vec![0, n / 2, n - 1];
+    x_labels.dedup();
+    let tooltip = hover().filter(|i| *i < n).map(|i| {
+        let p = points[i];
+        (x(i), y(p.rate), vec![p.date.format("%b %-d, %Y").to_string(), format_rate(p.rate)])
+    });
+    let slot = pw / n as f64;
+    rsx! {
+        div {
+            class: "chart-frame",
+            onresize: move |e| if let Ok(s) = e.get_content_box_size() { width.set(s.width) },
+            onmouseleave: move |_| hover.set(None),
+            svg {
+                width: "{w}",
+                height: "{HEIGHT}",
+                role: "img",
+                "aria-label": "{label}",
+                {ticks.iter().enumerate().map(|(i, t)| {
+                    let ty = y(*t);
+                    rsx! {
+                        g { key: "{i}",
+                            line { class: "grid", x1: "{ml}", x2: "{w - mr}", y1: "{ty}", y2: "{ty}" }
+                            text { class: "tick", x: "{ml - 8.0}", y: "{ty}", text_anchor: "end", dominant_baseline: "middle", "{format_rate(*t)}" }
+                        }
+                    }
+                })}
+                {x_labels.iter().map(|i| {
+                    let anchor = if *i == 0 { "start" } else if *i == n - 1 { "end" } else { "middle" };
+                    let label = points[*i].date.format("%b %-d").to_string();
+                    rsx! { text { key: "{i}", class: "tick", x: "{x(*i)}", y: "{HEIGHT - 8.0}", text_anchor: "{anchor}", "{label}" } }
+                })}
+                path { class: "area", d: "{area}" }
+                if let Some((hx, _, _)) = &tooltip {
+                    line { class: "crosshair", x1: "{hx}", x2: "{hx}", y1: "{mt}", y2: "{mt + ph}" }
+                }
+                path { class: "line", d: "{line}" }
+                circle { class: "dot", cx: "{x(n - 1)}", cy: "{y(points[n - 1].rate)}", r: "4" }
+                {(0..n).map(|i| {
+                    let x0 = x(i) - slot / 2.0;
+                    rsx! {
+                        rect { key: "{i}", class: "hit", x: "{x0}", y: "{mt}", width: "{slot}", height: "{ph}",
                             onmouseenter: move |_| hover.set(Some(i)) }
                     }
                 })}
