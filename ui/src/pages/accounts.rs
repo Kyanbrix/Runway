@@ -5,12 +5,13 @@ use chrono::NaiveDate;
 use dioxus::prelude::*;
 use finance_core::wallet::{WALLET_COLORS, WalletEntry, WalletKind, account_transactions, wallet};
 use finance_core::{
-    AppData, DataError, PESO, Transaction,
+    AccountKind, AppData, DataError, PESO, Transaction,
     Bill, BillStatus, CardInput, CardStatus, DebitInput, DebitStatus, HEALTHY_UTILIZATION, SavingsStatus,
     TxKind, YearMonth, bill_waiting_on, card_bills, card_statuses, cents_to_input, debit_statuses, parse_amount, savings_statuses,
 };
 
 use crate::components::icons::{Icon, Svg};
+use crate::components::installments::{InstallmentDialog, InstallmentList};
 use crate::components::widgets::Modal;
 use crate::pages::transactions::TxRow;
 use crate::store::{ConfirmAction, Editor, use_store};
@@ -21,16 +22,11 @@ enum Dialog {
     Choose,
     Card(Option<u64>),
     Savings(Option<u64>),
-    Debit(Option<u64>),
+    /// Add (`None`) or edit a bank debit card or an e-wallet.
+    Debit(Option<u64>, AccountKind),
     DebitBalance(u64),
-}
-
-pub fn due_phrase(days: i64) -> String {
-    match days {
-        0 => "today".into(),
-        1 => "tomorrow".into(),
-        n => format!("in {n} days"),
-    }
+    /// Add (`id: None`) or edit an installment plan on a credit card.
+    Installment { card: u64, id: Option<u64> },
 }
 
 /// What a wallet card shows, with the figures for its kind.
@@ -113,10 +109,7 @@ pub fn Accounts() -> Element {
         .collect();
     drop(data);
     let cur = PESO;
-    let owed: i64 = cards.iter().map(|c| c.balance).sum();
-    let saved: i64 = savings.iter().map(|a| a.balance).sum();
     let in_debit: i64 = debits.iter().map(|a| a.balance).sum();
-    let have = in_debit + saved - owed;
     // Credit-card bills that are billed and waiting to be paid (or overdue).
     let to_pay: Vec<(u64, String, i64, NaiveDate)> = cards
         .iter()
@@ -153,10 +146,8 @@ pub fn Accounts() -> Element {
         div { class: "page wallet-page",
             header { class: "page-head",
                 h1 { class: "page-title", "Cards & savings" }
-                if !slots.is_empty() {
-                    button { class: "btn primary", onclick: move |_| dialog.set(Some(Dialog::Choose)),
-                        Svg { icon: Icon::Plus, size: 16 } "Add"
-                    }
+                if let Some(slot) = current_slot.clone() {
+                    AccountMenu { key: "{slot.entry.id}", slot, on_dialog: move |d| dialog.set(Some(d)) }
                 }
             }
 
@@ -164,27 +155,19 @@ pub fn Accounts() -> Element {
                 section { class: "panel wallet-empty",
                     Svg { icon: Icon::Wallet, size: 32 }
                     h2 { "Your wallet is empty" }
-                    p { "Add your debit card first to see what you can spend, then your credit cards and savings. Swipe between them here." }
+                    p { "Add your debit card or e-wallet first to see what you can spend, then your credit cards and savings. Swipe between them here." }
                     AddChoices { on_pick: move |d| dialog.set(Some(d)) }
                 }
             } else {
-                p { class: "wallet-summary",
-                    span { class: if have < 0 { "wallet-have negative" } else { "wallet-have" }, "{signed(have)}" }
-                    span { " after card debt" }
-                    span { class: "wallet-parts",
-                        "{cur.format_whole(in_debit)} in debit · {cur.format_whole(owed)} owed · {cur.format_whole(saved)} saved"
-                    }
-                }
-
                 if !debits.is_empty() && bills_total > 0 {
                     div { class: if in_debit >= bills_total { "cover-note ok" } else { "cover-note short" },
                         Svg { icon: if in_debit >= bills_total { Icon::Check } else { Icon::Alert }, size: 18 }
                         div {
                             p { class: "cover-title",
                                 if in_debit >= bills_total {
-                                    "Your debit cards can pay all {cur.format(bills_total)} of credit card bills"
+                                    "Your bank and e-wallet money can pay all {cur.format(bills_total)} of credit card bills"
                                 } else {
-                                    "Your debit cards are {cur.format(bills_total - in_debit)} short of the credit card bills"
+                                    "Your bank and e-wallet money is {cur.format(bills_total - in_debit)} short of the credit card bills"
                                 }
                             }
                             p { class: "cover-detail",
@@ -282,21 +265,26 @@ pub fn Accounts() -> Element {
             },
             Some(Dialog::Card(id)) => rsx! { CardDialog { id, on_close: move |_| dialog.set(None) } },
             Some(Dialog::Savings(id)) => rsx! { SavingsDialog { id, on_close: move |_| dialog.set(None) } },
-            Some(Dialog::Debit(id)) => rsx! { DebitDialog { id, on_close: move |_| dialog.set(None) } },
+            Some(Dialog::Debit(id, kind)) => rsx! { DebitDialog { id, kind, on_close: move |_| dialog.set(None) } },
             Some(Dialog::DebitBalance(id)) => rsx! { DebitBalanceDialog { id, on_close: move |_| dialog.set(None) } },
+            Some(Dialog::Installment { card, id }) => rsx! { InstallmentDialog { card, id, on_close: move |_| dialog.set(None) } },
             None => rsx! {},
         }
     }
 }
 
-/// The three kinds of account, as big choices.
+/// The kinds of account, as big choices.
 #[component]
 fn AddChoices(on_pick: EventHandler<Dialog>) -> Element {
     rsx! {
         div { class: "add-choices",
-            button { class: "add-choice", onclick: move |_| on_pick.call(Dialog::Debit(None)),
+            button { class: "add-choice", onclick: move |_| on_pick.call(Dialog::Debit(None, AccountKind::Bank)),
                 span { class: "add-choice-icon finish-0", Svg { icon: Icon::Wallet, size: 18 } }
                 span { strong { "Debit card" } span { "Money you have: where your salary lands and bills get paid from." } }
+            }
+            button { class: "add-choice", onclick: move |_| on_pick.call(Dialog::Debit(None, AccountKind::EWallet)),
+                span { class: "add-choice-icon finish-2", Svg { icon: Icon::Phone, size: 18 } }
+                span { strong { "E-wallet" } span { "GCash, Maya and other wallets." } }
             }
             button { class: "add-choice", onclick: move |_| on_pick.call(Dialog::Card(None)),
                 span { class: "add-choice-icon finish-1", Svg { icon: Icon::Card, size: 18 } }
@@ -325,7 +313,13 @@ fn WalletCard(slot: Slot, selected: bool, on_select: EventHandler<u64>) -> Eleme
             onclick: move |_| on_select.call(id),
             match slot.face {
                 Face::Debit(a) => rsx! {
-                    span { class: "wc-top", span { class: "wc-kind", Svg { icon: Icon::Wallet, size: 16 } "Debit" } }
+                    span { class: "wc-top",
+                        if a.kind == AccountKind::EWallet {
+                            span { class: "wc-kind", Svg { icon: Icon::Phone, size: 16 } "E-wallet" }
+                        } else {
+                            span { class: "wc-kind", Svg { icon: Icon::Wallet, size: 16 } "Debit" }
+                        }
+                    }
                     span { class: "wc-name", "{e.name}" }
                     span { class: "wc-amount", "{signed(a.balance)}" }
                     span { class: "wc-caption", "available" }
@@ -363,35 +357,132 @@ fn WalletCard(slot: Slot, selected: bool, on_select: EventHandler<u64>) -> Eleme
 }
 
 /// Everything about the selected card, under the wallet row.
+fn kind_label(face: &Face) -> &'static str {
+    match face {
+        Face::Debit(a) if a.kind == AccountKind::EWallet => "E-wallet",
+        Face::Debit(_) => "Debit card",
+        Face::Credit(..) => "Credit card",
+        Face::Savings(_) => "Savings account",
+    }
+}
+
+/// The "⋯" menu in the page header: everything you can do with the selected
+/// account (record a payment, move money, update the balance, edit, remove),
+/// so the details below stay read-only. Adding lives on the last tile of the
+/// card row. Keyed by account, so it closes when another card is selected.
 #[component]
-fn AccountDetails(slot: Slot, today: NaiveDate, on_dialog: EventHandler<Dialog>) -> Element {
+fn AccountMenu(slot: Slot, on_dialog: EventHandler<Dialog>) -> Element {
     let store = use_store();
     let mut editor = store.editor;
-    let cur = PESO;
+    let mut open = use_signal(|| false);
     let id = slot.entry.id;
     let name = slot.entry.name.clone();
-    let (kind_label, edit, remove_body, remove_label, remove_action) = match &slot.face {
-        Face::Debit(_) => (
-            "Debit card",
-            Dialog::Debit(Some(id)),
-            "Purchases and payments made with it stay in your records and count as cash.",
-            "Remove debit card",
+    let kind = kind_label(&slot.face).to_lowercase();
+    let transfer = move |kind: TxKind| Editor::Transfer { kind, account: Some(id), goal: None };
+    // The actions that come first, before edit and remove.
+    let actions: Vec<(Icon, &'static str, MenuAction)> = match &slot.face {
+        Face::Debit(_) => vec![
+            (Icon::Repeat, "Move money", MenuAction::Editor(transfer(TxKind::Move))),
+            (Icon::Refresh, "Update balance", MenuAction::Dialog(Dialog::DebitBalance(id))),
+        ],
+        Face::Credit(..) => vec![
+            (Icon::Check, "Record payment", MenuAction::Editor(transfer(TxKind::CardPayment))),
+            (Icon::Plus, "Add installment", MenuAction::Dialog(Dialog::Installment { card: id, id: None })),
+        ],
+        Face::Savings(_) => vec![
+            (Icon::Plus, "Put money in", MenuAction::Editor(transfer(TxKind::SavingsDeposit))),
+            (Icon::Minus, "Take money out", MenuAction::Editor(transfer(TxKind::SavingsWithdrawal))),
+        ],
+    };
+    let (edit, remove_body, remove_label, remove_action) = match &slot.face {
+        Face::Debit(a) => (
+            Dialog::Debit(Some(id), a.kind),
+            "Purchases and payments made with it stay in your records and count as cash. Moves between it and cash are removed; their fees stay in your spending.",
+            if a.kind == AccountKind::EWallet { "Remove e-wallet" } else { "Remove debit card" },
             ConfirmAction::DeleteDebit(id),
         ),
         Face::Credit(..) => (
-            "Credit card",
             Dialog::Card(Some(id)),
             "Its payments are deleted. Purchases made with it stay in your spending, marked as cash.",
             "Remove card",
             ConfirmAction::DeleteCard(id),
         ),
         Face::Savings(_) => (
-            "Savings account",
             Dialog::Savings(Some(id)),
             "Its deposits and withdrawals are deleted, and goals lose the money saved through it.",
             "Remove account",
             ConfirmAction::DeleteSavings(id),
         ),
+    };
+    rsx! {
+        div { class: "menu-wrap",
+            onkeydown: move |e: KeyboardEvent| if e.key() == Key::Escape { open.set(false) },
+            button {
+                class: "icon-btn menu-btn",
+                "aria-label": "Options for {name}",
+                "aria-haspopup": "menu",
+                "aria-expanded": if open() { "true" } else { "false" },
+                onclick: move |_| open.toggle(),
+                Svg { icon: Icon::More, size: 20 }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div { class: "menu", role: "menu",
+                    for (icon, label, action) in actions {
+                        button { key: "{label}", class: "menu-item", role: "menuitem",
+                            onclick: move |_| {
+                                open.set(false);
+                                match action {
+                                    MenuAction::Dialog(d) => on_dialog.call(d),
+                                    MenuAction::Editor(e) => editor.set(Some(e)),
+                                }
+                            },
+                            Svg { icon, size: 16 } "{label}"
+                        }
+                    }
+                    div { class: "menu-sep", role: "separator" }
+                    button { class: "menu-item", role: "menuitem",
+                        onclick: move |_| {
+                            open.set(false);
+                            on_dialog.call(edit);
+                        },
+                        Svg { icon: Icon::Pencil, size: 16 } "Edit {kind}"
+                    }
+                    button { class: "menu-item danger", role: "menuitem",
+                        onclick: {
+                            let title = format!("Remove {name}?");
+                            move |_| {
+                                open.set(false);
+                                store.ask(&title, remove_body, remove_label, remove_action);
+                            }
+                        },
+                        Svg { icon: Icon::Trash, size: 16 } "Remove {kind}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MenuAction {
+    Dialog(Dialog),
+    Editor(Editor),
+}
+
+#[component]
+fn AccountDetails(slot: Slot, today: NaiveDate, on_dialog: EventHandler<Dialog>) -> Element {
+    let store = use_store();
+    let cur = PESO;
+    let id = slot.entry.id;
+    let name = slot.entry.name.clone();
+    let kind_label = kind_label(&slot.face);
+    let month = (store.month)();
+    // "this month", or "in November" when looking back at another month.
+    let period = if month == YearMonth::of(today) {
+        "this month".to_string()
+    } else {
+        format!("in {}", month.first_day().format("%B"))
     };
     let recent: Vec<Transaction> = {
         let data = store.data.read();
@@ -407,46 +498,18 @@ fn AccountDetails(slot: Slot, today: NaiveDate, on_dialog: EventHandler<Dialog>)
                 }
             }
             match slot.face.clone() {
-                Face::Credit(c, bills) => {
-                    let must_pay = (c.amount_due > 0 && !c.statement_open) || c.overdue.is_some();
-                    rsx! {
+                Face::Credit(c, bills) => rsx! {
                     if let Some((date, unpaid)) = c.overdue {
                         p { class: "inline-alert critical", role: "alert",
                             Svg { icon: Icon::AlertOctagon, size: 16 }
                             "{cur.format(unpaid)} was due {date.format(\"%b %-d\")}. Pay it as soon as you can."
                         }
                     }
-                    div { class: "wallet-actions",
-                        button {
-                            class: if must_pay { "btn primary" } else { "btn ghost" },
-                            onclick: move |_| editor.set(Some(Editor::Transfer { kind: TxKind::CardPayment, account: Some(id), goal: None })),
-                            "Record payment"
-                        }
-                    }
                     CreditFacts { status: c, bills, today }
-                    }
-                }
-                Face::Debit(a) => rsx! {
-                    div { class: "wallet-actions",
-                        button { class: "btn ghost", onclick: move |_| on_dialog.call(Dialog::DebitBalance(id)), "Update balance" }
-                    }
-                    DebitFacts { status: a }
+                    InstallmentList { card: id, on_open: move |plan| on_dialog.call(Dialog::Installment { card: id, id: plan }) }
                 },
-                Face::Savings(s) => rsx! {
-                    div { class: "wallet-actions",
-                        button {
-                            class: "btn primary",
-                            onclick: move |_| editor.set(Some(Editor::Transfer { kind: TxKind::SavingsDeposit, account: Some(id), goal: None })),
-                            "Put in"
-                        }
-                        button {
-                            class: "btn ghost",
-                            onclick: move |_| editor.set(Some(Editor::Transfer { kind: TxKind::SavingsWithdrawal, account: Some(id), goal: None })),
-                            "Take out"
-                        }
-                    }
-                    SavingsFacts { status: s }
-                },
+                Face::Debit(a) => rsx! { DebitFacts { status: a, today, period: period.clone() } },
+                Face::Savings(s) => rsx! { SavingsFacts { status: s, period: period.clone() } },
             }
         }
 
@@ -466,16 +529,6 @@ fn AccountDetails(slot: Slot, today: NaiveDate, on_dialog: EventHandler<Dialog>)
             }
         }
 
-        div { class: "wallet-manage",
-            button { class: "btn ghost", onclick: move |_| on_dialog.call(edit),
-                Svg { icon: Icon::Pencil, size: 16 } "Edit {kind_label.to_lowercase()}"
-            }
-            button {
-                class: "btn ghost danger-text",
-                onclick: move |_| store.ask(&format!("Remove {name}?"), remove_body, remove_label, remove_action),
-                "Remove"
-            }
-        }
     }
 }
 
@@ -509,6 +562,12 @@ fn CreditFacts(status: CardStatus, bills: Vec<Bill>, today: NaiveDate) -> Elemen
                 dt { "Bought this month" }
                 dd { "{cur.format(c.month_purchases)}" }
             }
+            if c.on_installment > 0 {
+                div {
+                    dt { "On installment, not billed yet" }
+                    dd { "{cur.format_whole(c.on_installment)}" }
+                }
+            }
             if c.monthly_interest > 0 {
                 div {
                     dt { "Interest if unpaid" }
@@ -519,77 +578,98 @@ fn CreditFacts(status: CardStatus, bills: Vec<Bill>, today: NaiveDate) -> Elemen
     }
 }
 
+/// Money in and money out side by side, for the period being viewed.
 #[component]
-fn DebitFacts(status: DebitStatus) -> Element {
-    let store = use_store();
+fn FlowTiles(in_label: &'static str, money_in: i64, out_label: &'static str, money_out: i64, period: String) -> Element {
     let cur = PESO;
-    let a = status;
-    let paydays = store.data.read().debit_account(a.account_id).map(|x| x.paydays.clone()).unwrap_or_default();
-    let payday_text = match paydays.as_slice() {
-        [] => None,
-        [one] => Some(format!("{} of each month", ordinal(*one))),
-        [first, second, ..] => Some(format!("{} and {} of each month", ordinal(*first), ordinal(*second))),
-    };
     rsx! {
-        if a.balance < 0 {
-            p { class: "inline-alert warning",
-                Svg { icon: Icon::Alert, size: 16 }
-                "More went out than Runway knows came in. Update the balance to match your bank app."
+        div { class: "flow-tiles",
+            div { class: "flow-tile",
+                span { class: "flow-icon in", Svg { icon: Icon::ArrowDown, size: 16 } }
+                span { class: "flow-label", "{in_label}" }
+                span { class: "flow-amount", if money_in > 0 { "+" } "{cur.format(money_in)}" }
+                span { class: "flow-period", "{period}" }
             }
-        }
-        dl { class: "account-facts",
-            div {
-                dt { "Salary lands" }
-                dd {
-                    if let Some(text) = payday_text {
-                        "{text}"
-                    } else {
-                        span { class: "muted", "Not here" }
-                    }
-                }
-            }
-            if let Some(next) = a.next_payday {
-                if a.payday_amount > 0 {
-                    div {
-                        dt { "Next payday" }
-                        dd { "{next.format(\"%b %-d\")} " span { class: "muted", "(+{cur.format_whole(a.payday_amount)})" } }
-                    }
-                }
-            }
-            div {
-                dt { "In this month" }
-                dd { "+{cur.format(a.month_in)}" }
-            }
-            div {
-                dt { "Out this month" }
-                dd { "−{cur.format(a.month_out)}" }
+            div { class: "flow-tile",
+                span { class: "flow-icon out", Svg { icon: Icon::ArrowUp, size: 16 } }
+                span { class: "flow-label", "{out_label}" }
+                span { class: "flow-amount", if money_out > 0 { "−" } "{cur.format(money_out)}" }
+                span { class: "flow-period", "{period}" }
             }
         }
     }
 }
 
 #[component]
-fn SavingsFacts(status: SavingsStatus) -> Element {
+fn DebitFacts(status: DebitStatus, today: NaiveDate, period: String) -> Element {
+    let store = use_store();
     let cur = PESO;
     let a = status;
-    let net = a.deposited - a.withdrawn;
+    let id = a.account_id;
+    let (paydays, balance_date) = store
+        .data
+        .read()
+        .debit_account(id)
+        .map(|x| (x.paydays.clone(), Some(x.balance_date)))
+        .unwrap_or_default();
+    let payday_text = match paydays.as_slice() {
+        [] => None,
+        [one] => Some(format!("Every {}", ordinal(*one))),
+        [first, second, ..] => Some(format!("Every {} and {}", ordinal(*first), ordinal(*second))),
+    };
+    let next_payday = a.next_payday.filter(|_| a.payday_amount > 0);
     rsx! {
-        dl { class: "account-facts",
-            div {
-                dt { "Put in this month" }
-                dd { "{cur.format(a.deposited)}" }
+        if a.balance < 0 {
+            p { class: "inline-alert warning",
+                Svg { icon: Icon::Alert, size: 16 }
+                "More went out than Runway knows came in. Use ⋯ › Update balance to match your bank app."
             }
-            div {
-                dt { "Taken out this month" }
-                dd { "{cur.format(a.withdrawn)}" }
-            }
-            div {
-                dt { "Net this month" }
-                dd { class: if net < 0 { "negative" } else { "" },
-                    if net < 0 { "−{cur.format(-net)}" } else { "+{cur.format(net)}" }
+        }
+        FlowTiles { in_label: "Money in", money_in: a.month_in, out_label: "Money out", money_out: a.month_out, period }
+        div { class: "payday-row",
+            span { class: "payday-icon", Svg { icon: Icon::Calendar, size: 18 } }
+            if let Some(next) = next_payday {
+                div { class: "payday-text",
+                    span { class: "payday-label", "Next payday" }
+                    span { class: "payday-title",
+                        "{next.format(\"%b %-d\")}"
+                        span { class: "muted", " · {relative_day((next - today).num_days())}" }
+                    }
+                    if let Some(text) = payday_text {
+                        span { class: "payday-sub", "{text}" }
+                    }
+                }
+                span { class: "payday-amount", "+{cur.format_whole(a.payday_amount)}" }
+            } else if let Some(text) = payday_text {
+                // Paydays are set but there's no salary amount in Settings.
+                div { class: "payday-text",
+                    span { class: "payday-label", "Salary lands" }
+                    span { class: "payday-title", "{text}" }
+                    span { class: "payday-sub", "Add your salary in Settings to see what arrives." }
+                }
+            } else {
+                div { class: "payday-text",
+                    span { class: "payday-label", "Payday" }
+                    span { class: "payday-title", "No salary lands here" }
+                    span { class: "payday-sub",
+                        if a.kind == AccountKind::EWallet { "Set paydays from ⋯ › Edit e-wallet." } else { "Set paydays from ⋯ › Edit debit card." }
+                    }
                 }
             }
         }
+        if let Some(date) = balance_date {
+            p { class: "balance-note",
+                "Balance last matched to your bank {bill_date(date, today)} ({relative_day((date - today).num_days())})."
+            }
+        }
+    }
+}
+
+#[component]
+fn SavingsFacts(status: SavingsStatus, period: String) -> Element {
+    let a = status;
+    rsx! {
+        FlowTiles { in_label: "Put in", money_in: a.deposited, out_label: "Taken out", money_out: a.withdrawn, period }
     }
 }
 
@@ -924,7 +1004,7 @@ fn CardDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
         match result {
             Ok(()) => {
                 on_close.call(());
-                store.notify(if id.is_some() { "Card updated." } else { "Card added." }, None);
+                store.notify(if id.is_some() { "Card updated." } else { "Card added." });
             }
             Err(e) => error.set(Some(e.to_string())),
         }
@@ -1088,7 +1168,7 @@ fn SavingsDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
         match result {
             Ok(()) => {
                 on_close.call(());
-                store.notify(if id.is_some() { "Savings account updated." } else { "Savings account added." }, None);
+                store.notify(if id.is_some() { "Savings account updated." } else { "Savings account added." });
             }
             Err(e) => error.set(Some(e.to_string())),
         }
@@ -1138,7 +1218,7 @@ fn SavingsDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
 }
 
 #[component]
-fn DebitDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
+fn DebitDialog(id: Option<u64>, kind: AccountKind, on_close: EventHandler<()>) -> Element {
     let store = use_store();
     let today = (store.today)();
     let existing = id.and_then(|id| store.data.peek().debit_account(id).cloned());
@@ -1152,10 +1232,12 @@ fn DebitDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
     let mut error = use_signal(|| None::<String>);
     let cur = PESO;
     let is_new = id.is_none();
+    let wallet = kind == AccountKind::EWallet;
+    let noun = if wallet { "e-wallet" } else { "debit card" };
 
     let mut submit = move || {
         let paydays: Vec<u8> = first().into_iter().chain(second().filter(|_| first().is_some())).collect();
-        let input = DebitInput { name: name(), paydays };
+        let input = DebitInput { name: name(), paydays, kind };
         let mut result = Ok(());
         if let Some(id) = id {
             store.update(|d| result = d.update_debit(id, input).and_then(|_| apply_color(d, id, color())));
@@ -1173,7 +1255,12 @@ fn DebitDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
         match result {
             Ok(()) => {
                 on_close.call(());
-                store.notify(if is_new { "Debit card added." } else { "Debit card updated." }, None);
+                store.notify(match (is_new, wallet) {
+                    (true, true) => "E-wallet added.",
+                    (true, false) => "Debit card added.",
+                    (false, true) => "E-wallet updated.",
+                    (false, false) => "Debit card updated.",
+                });
             }
             Err(e) => error.set(Some(e.to_string())),
         }
@@ -1185,7 +1272,7 @@ fn DebitDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
     };
     rsx! {
         Modal {
-            title: if is_new { "Add debit card".to_string() } else { "Edit debit card".to_string() },
+            title: if is_new { format!("Add {noun}") } else { format!("Edit {noun}") },
             on_close: move |_| on_close.call(()),
             form {
                 class: "tx-form",
@@ -1197,7 +1284,7 @@ fn DebitDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
                     span { class: "field-label", "Name" }
                     input {
                         r#type: "text",
-                        placeholder: "e.g. BPI debit, GCash, Maya",
+                        placeholder: if wallet { "e.g. GCash, Maya" } else { "e.g. BPI debit" },
                         maxlength: "40",
                         value: "{name}",
                         onmounted: move |e| async move { let _ = e.set_focus(true).await; },
@@ -1212,7 +1299,7 @@ fn DebitDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
                             input { r#type: "text", inputmode: "decimal", placeholder: "0.00", value: "{balance}",
                                 oninput: move |e| { balance.set(e.value()); error.set(None); } }
                         }
-                        span { class: "field-hint", "Copy it from your bank app. Runway keeps it up to date from what you record." }
+                        span { class: "field-hint", if wallet { "Copy it from the app. Runway keeps it up to date from what you record." } else { "Copy it from your bank app. Runway keeps it up to date from what you record." } }
                     }
                 }
                 div { class: "field-row",
@@ -1259,7 +1346,7 @@ fn DebitDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
                 }
                 div { class: "dialog-actions",
                     button { r#type: "button", class: "btn ghost", onclick: move |_| on_close.call(()), "Cancel" }
-                    button { r#type: "submit", class: "btn primary", if is_new { "Add debit card" } else { "Save changes" } }
+                    button { r#type: "submit", class: "btn primary", if is_new { "Add {noun}" } else { "Save changes" } }
                 }
             }
         }
@@ -1291,7 +1378,7 @@ fn DebitBalanceDialog(id: u64, on_close: EventHandler<()>) -> Element {
         } else {
             format!("Balance updated ({}{} from what Runway had).", if diff > 0 { "+" } else { "−" }, cur.format(diff.abs()))
         };
-        store.notify(msg, None);
+        store.notify(msg);
     };
     rsx! {
         Modal { title: format!("Update {name} balance"), on_close: move |_| on_close.call(()),

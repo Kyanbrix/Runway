@@ -8,3 +8,4 @@ pub mod settings;
 pub mod sign_in;
 pub mod subscriptions;
 pub mod transactions;
+pub mod year;

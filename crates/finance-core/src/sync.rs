@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::installments::InstallmentPart;
 use crate::model::AppData;
 use crate::month::YearMonth;
 
@@ -33,7 +34,8 @@ item!(
     crate::model::SavingsAccount,
     crate::model::Goal,
     crate::subscriptions::Subscription,
-    crate::debit::DebitAccount
+    crate::debit::DebitAccount,
+    crate::installments::Installment
 );
 
 /// Three-way merge of one list. `base` is `None` when there is no common
@@ -81,6 +83,7 @@ fn all_ids(data: &AppData) -> BTreeSet<u64> {
     ids.extend(data.goals.iter().map(|x| x.id));
     ids.extend(data.subscriptions.iter().map(|x| x.id));
     ids.extend(data.debit_accounts.iter().map(|x| x.id));
+    ids.extend(data.installments.iter().map(|x| x.id));
     ids
 }
 
@@ -94,7 +97,7 @@ fn items(data: &AppData) -> HashMap<u64, serde_json::Value> {
             }
         )*};
     }
-    add!(categories, transactions, cards, savings, goals, subscriptions, debit_accounts);
+    add!(categories, transactions, cards, savings, goals, subscriptions, debit_accounts, installments);
     out
 }
 
@@ -122,6 +125,13 @@ fn remap_id(data: &mut AppData, old: u64, new: u64) {
         swap_opt(&mut t.goal);
         swap_opt(&mut t.subscription);
         swap_opt(&mut t.debit);
+        swap_opt(&mut t.fee_of);
+        swap_opt(&mut t.installment);
+    }
+    for p in &mut data.installments {
+        swap(&mut p.id);
+        swap(&mut p.card);
+        swap(&mut p.category_id);
     }
     for s in &mut data.subscriptions {
         swap(&mut s.id);
@@ -164,6 +174,7 @@ pub fn merge(base: Option<&AppData>, local: &AppData, remote: &AppData) -> AppDa
         goals: merge_list(b.map(|x| x.goals.as_slice()), &local.goals, &remote.goals),
         subscriptions: merge_list(b.map(|x| x.subscriptions.as_slice()), &local.subscriptions, &remote.subscriptions),
         debit_accounts: merge_list(b.map(|x| x.debit_accounts.as_slice()), &local.debit_accounts, &remote.debit_accounts),
+        installments: merge_list(b.map(|x| x.installments.as_slice()), &local.installments, &remote.installments),
         next_id: next,
     };
 
@@ -196,6 +207,47 @@ pub fn merge(base: Option<&AppData>, local: &AppData, remote: &AppData) -> AppDa
         .transactions
         .retain(|t| t.subscription.is_none_or(|s| kept.get(&(s, YearMonth::of(t.date))) == Some(&t.id)));
 
+    // A portion billed on either device stays billed.
+    let billed: HashMap<u64, u8> = local.installments.iter().chain(&remote.installments).fold(HashMap::new(), |mut acc, p| {
+        let e = acc.entry(p.id).or_insert(p.billed);
+        *e = (*e).max(p.billed);
+        acc
+    });
+    for p in &mut merged.installments {
+        if let Some(b) = billed.get(&p.id) {
+            p.billed = p.billed.max(*b);
+        }
+    }
+    // A plan paid off on one device: its payoff covers portions the other
+    // device may have recorded meanwhile. The earliest-starting payoff wins.
+    let mut payoff: BTreeMap<u64, (u8, u64)> = BTreeMap::new();
+    for t in &merged.transactions {
+        if let (Some(p), Some(InstallmentPart::PayOff { from })) = (t.installment, t.installment_part) {
+            let e = payoff.entry(p).or_insert((from, t.id));
+            *e = (*e).min((from, t.id));
+        }
+    }
+    merged.transactions.retain(|t| {
+        let (Some(p), Some(part)) = (t.installment, t.installment_part) else { return true };
+        let Some(&(from, payoff_id)) = payoff.get(&p) else { return true };
+        match part {
+            InstallmentPart::Portion(k) => k < from,
+            InstallmentPart::PayOff { .. } => t.id == payoff_id,
+        }
+    });
+    // Both devices recording the same portion: keep the first one.
+    let mut kept: BTreeMap<(u64, InstallmentPart), u64> = BTreeMap::new();
+    for t in &merged.transactions {
+        if let (Some(p), Some(part)) = (t.installment, t.installment_part) {
+            let e = kept.entry((p, part)).or_insert(t.id);
+            *e = (*e).min(t.id);
+        }
+    }
+    merged.transactions.retain(|t| match (t.installment, t.installment_part) {
+        (Some(p), Some(part)) => kept.get(&(p, part)) == Some(&t.id),
+        _ => true,
+    });
+
     merged.normalize()
 }
 
@@ -221,6 +273,7 @@ mod tests {
             account: None,
             goal: None,
             debit: None,
+            recipient: None,
         })
         .unwrap()
     }
@@ -237,6 +290,45 @@ mod tests {
         let mut v: Vec<i64> = data.transactions.iter().map(|t| t.amount).collect();
         v.sort_unstable();
         v
+    }
+
+    #[test]
+    fn fee_added_on_both_devices_counts_once() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let mut base = AppData::default().normalize();
+        let bpi = base
+            .add_debit(
+                crate::debit::DebitInput { name: "BPI".into(), paydays: vec![], kind: crate::debit::AccountKind::Bank },
+                0,
+                date,
+            )
+            .unwrap();
+        let input = crate::moves::MoveInput { from: Some(bpi), to: None, amount: 1_000, fee: 0, date, note: String::new() };
+        let id = base.record_move(input.clone()).unwrap();
+        let (mut phone, mut laptop) = (base.clone(), base.clone());
+        phone.update_move(id, crate::moves::MoveInput { fee: 1_500, ..input.clone() }).unwrap();
+        laptop.update_move(id, crate::moves::MoveInput { fee: 2_000, ..input }).unwrap();
+        let merged = merge(Some(&base), &phone, &laptop);
+        assert_eq!(merged.transactions.iter().filter(|t| t.fee_of == Some(id)).count(), 1);
+        assert_eq!(merged.transactions.iter().filter(|t| t.note == "Transfer fee").count(), 1);
+    }
+
+    #[test]
+    fn remap_id_updates_fee_of() {
+        let mut data = AppData::default().normalize();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let input = crate::moves::MoveInput { from: None, to: None, amount: 1, fee: 0, date, note: String::new() };
+        let bpi = data
+            .add_debit(
+                crate::debit::DebitInput { name: "BPI".into(), paydays: vec![], kind: crate::debit::AccountKind::Bank },
+                0,
+                date,
+            )
+            .unwrap();
+        let id = data.record_move(crate::moves::MoveInput { from: Some(bpi), fee: 15, ..input }).unwrap();
+        remap_id(&mut data, id, 9_000);
+        assert!(data.transactions.iter().any(|t| t.id == 9_000 && t.kind == TxKind::Move));
+        assert!(data.transactions.iter().any(|t| t.fee_of == Some(9_000)));
     }
 
     #[test]
@@ -261,7 +353,7 @@ mod tests {
         let first = base.transactions[0].id;
         let second = base.transactions[1].id;
         let (mut phone, mut laptop) = (base.clone(), base.clone());
-        phone.delete_transaction(first).unwrap();
+        assert_eq!(phone.delete_transaction(first).len(), 1);
         laptop.transactions.iter_mut().find(|t| t.id == second).unwrap().amount = 250;
         laptop.settings.salary = 4_500_000;
         let merged = merge(Some(&base), &laptop, &phone);
@@ -269,7 +361,7 @@ mod tests {
         assert_eq!(merged.settings.salary, 4_500_000);
         // An item edited here but deleted there is kept.
         let mut phone = base.clone();
-        phone.delete_transaction(second).unwrap();
+        assert_eq!(phone.delete_transaction(second).len(), 1);
         let merged = merge(Some(&base), &laptop, &phone);
         assert_eq!(amounts(&merged), vec![100, 250]);
     }
@@ -325,12 +417,107 @@ mod tests {
         assert_eq!(merged.subscriptions[0].last_charged, Some(YearMonth::new(2026, 12)));
     }
 
+    fn base_with_card() -> (AppData, u64) {
+        let mut data = base();
+        let card = data
+            .add_card(CardInput {
+                name: "BPI".into(),
+                limit: 10_000_000,
+                due_day: 5,
+                statement_day: Some(15),
+                apr_bps: 0,
+                opening_balance: 0,
+                opening_date: NaiveDate::from_ymd_opt(2026, 9, 1).unwrap(),
+                opening_billed: None,
+            })
+            .unwrap();
+        (data, card)
+    }
+
+    fn plan(card: u64, name: &str) -> crate::installments::InstallmentInput {
+        crate::installments::InstallmentInput {
+            card,
+            name: name.into(),
+            category_id: 6,
+            price: 3_600_000,
+            months: 12,
+            addon_bps: 0,
+            bought: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            already_billed: 0,
+        }
+    }
+
+    #[test]
+    fn installment_portion_on_both_devices_counts_once() {
+        let (mut base, card) = base_with_card();
+        let id = base.add_installment(plan(card, "Phone"), d(1)).unwrap();
+        let (mut phone, mut laptop) = (base.clone(), base.clone());
+        // The phone's ids shift, so its portions get other ids than the laptop's.
+        expense(&mut phone, 300, 1);
+        phone.sync_installments(d(16));
+        laptop.sync_installments(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+        let merged = merge(Some(&base), &laptop, &phone);
+        let portions: Vec<_> = merged.transactions.iter().filter(|t| t.installment == Some(id)).collect();
+        assert_eq!(portions.len(), 3);
+        assert_eq!(merged.installment(id).unwrap().billed, 3);
+        assert!(merged.clone().sync_installments(d(16)).is_empty());
+    }
+
+    fn plan_total(data: &AppData, id: u64) -> i64 {
+        data.transactions.iter().filter(|t| t.installment == Some(id)).map(|t| t.amount).sum()
+    }
+
+    #[test]
+    fn payoff_on_a_billing_day_survives_sync() {
+        let (mut base, card) = base_with_card();
+        let id = base.add_installment(plan(card, "Phone"), d(1)).unwrap();
+        let mut phone = base.clone();
+        phone.sync_installments(d(15)); // portion 3 dated Dec 15
+        phone.pay_off_installment(id, d(15)).unwrap(); // payoff dated Dec 15 too
+        assert_eq!(plan_total(&phone, id), 3_600_000);
+        let merged = merge(Some(&base), &phone, &base);
+        assert_eq!(plan_total(&merged, id), 3_600_000);
+    }
+
+    #[test]
+    fn payoff_on_one_device_and_next_portion_on_another_bill_once() {
+        let (mut base, card) = base_with_card();
+        let id = base.add_installment(plan(card, "Phone"), d(1)).unwrap();
+        base.sync_installments(d(21)); // portions 1-3
+        let (mut phone, mut laptop) = (base.clone(), base.clone());
+        phone.pay_off_installment(id, d(21)).unwrap(); // covers portions 4-12
+        expense(&mut laptop, 300, 22); // shift the laptop's ids
+        laptop.sync_installments(NaiveDate::from_ymd_opt(2027, 1, 16).unwrap()); // portion 4, Jan 15
+        for merged in [merge(Some(&base), &laptop, &phone), merge(Some(&base), &phone, &laptop)] {
+            assert_eq!(plan_total(&merged, id), 3_600_000);
+            assert!(merged.installment(id).unwrap().done());
+        }
+    }
+
+    #[test]
+    fn installment_ids_are_remapped() {
+        let (base, card) = base_with_card();
+        let (mut phone, mut laptop) = (base.clone(), base.clone());
+        let phone_plan = phone.add_installment(plan(card, "Phone"), d(1)).unwrap();
+        let laptop_plan = laptop.add_installment(plan(card, "Laptop"), d(1)).unwrap();
+        assert_eq!(phone_plan, laptop_plan);
+        phone.sync_installments(d(16));
+        laptop.sync_installments(d(16));
+        let merged = merge(Some(&base), &laptop, &phone);
+        assert_eq!(merged.installments.len(), 2);
+        for p in &merged.installments {
+            let portions: Vec<_> = merged.transactions.iter().filter(|t| t.installment == Some(p.id)).collect();
+            assert_eq!(portions.len(), 3, "{}", p.name);
+            assert!(portions.iter().all(|t| t.note.starts_with(&p.name)), "{}", p.name);
+        }
+    }
+
     #[test]
     fn without_a_common_base_nothing_is_lost() {
         let base = base();
         let (mut phone, mut laptop) = (base.clone(), base.clone());
         expense(&mut phone, 300, 3);
-        laptop.delete_transaction(base.transactions[0].id).unwrap();
+        assert_eq!(laptop.delete_transaction(base.transactions[0].id).len(), 1);
         let merged = merge(None, &laptop, &phone);
         // No base: a deletion can't be told apart from an addition, so it's kept.
         assert_eq!(amounts(&merged), vec![100, 200, 300]);

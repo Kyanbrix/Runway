@@ -1,8 +1,9 @@
-//! First-run setup: take-home pay and savings goal, then a starter
-//! budget so the first screen already has a plan.
+//! First-run setup: take-home pay and savings goal, which give the month a
+//! spending plan and daily allowance straight away. Category limits are set
+//! later on the Budgets page.
 
 use dioxus::prelude::*;
-use finance_core::{PESO, YearMonth, parse_amount, sample_data, split_income, suggest_budgets};
+use finance_core::{PESO, YearMonth, parse_amount, sample_data};
 
 use crate::store::use_store;
 
@@ -17,7 +18,7 @@ pub fn Onboarding() -> Element {
     let preview = parse_amount(&salary())
         .ok()
         .filter(|v| *v > 0)
-        .map(|v| (v, split_income(v, goal())));
+        .map(|v| (v, v * goal() as i64 / 100));
     let days = YearMonth::of((store.today)()).days() as i64;
 
     let mut start = move |_: ()| {
@@ -26,18 +27,12 @@ pub fn Onboarding() -> Element {
             Ok(_) => return error.set(Some("Enter your monthly take-home pay.".into())),
             Err(e) => return error.set(Some(e.to_string())),
         };
-        let month = (store.month)();
         store.update(|d| {
             d.settings.salary = cents;
             d.settings.savings_goal_pct = goal();
             d.settings.onboarded = true;
-            for (id, amount) in suggest_budgets(d, month) {
-                if let Some(c) = d.categories.iter_mut().find(|c| c.id == id) {
-                    c.budget = amount;
-                }
-            }
         });
-        store.notify("Your plan is ready. Add expenses as you spend.", None);
+        store.notify("Your plan is ready. Add expenses as you spend.");
     };
 
     let try_sample = move |_| {
@@ -90,12 +85,11 @@ pub fn Onboarding() -> Element {
                             oninput: move |e| if let Ok(v) = e.value().parse() { goal.set(v) },
                         }
                     }
-                    if let Some((pay, split)) = preview {
+                    if let Some((pay, savings)) = preview {
                         div { class: "plan-preview", "aria-live": "polite",
-                            div { span { "Needs" } strong { "{cur.format_whole(split.needs)}" } }
-                            div { span { "Wants" } strong { "{cur.format_whole(split.wants)}" } }
-                            div { span { "Savings" } strong { "{cur.format_whole(split.savings)}" } }
-                            div { span { "Per day" } strong { "{cur.format_whole((pay - split.savings) / days)}" } }
+                            div { span { "Savings" } strong { "{cur.format_whole(savings)}" } }
+                            div { span { "To spend" } strong { "{cur.format_whole(pay - savings)}" } }
+                            div { span { "Per day" } strong { "{cur.format_whole((pay - savings) / days)}" } }
                         }
                     }
                     if let Some(msg) = error() {

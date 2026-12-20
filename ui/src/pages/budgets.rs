@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
 use finance_core::{
     PESO,
-    CategoryKind, MonthSummary, MonthTiming, OTHER_CATEGORY_ID, cents_to_input, parse_amount,
-    split_income, suggest_budgets,
+    CategoryKind, IncomePlan, MonthSummary, MonthTiming, OTHER_CATEGORY_ID, cents_to_input,
+    parse_amount,
 };
 
 use crate::components::charts::slot_class;
@@ -18,64 +18,20 @@ pub fn Budgets() -> Element {
     });
     let s = summary.read();
     let cur = PESO;
-    let mut suggesting = use_signal(|| false);
     let mut editing = use_signal(|| None::<u64>);
 
-    let split = split_income(s.income(), s.savings_goal_pct);
     let categories = store.data.read().categories.clone();
     let total_budget: i64 = categories.iter().map(|c| c.budget).sum();
     let spendable = s.spendable();
-    let kept = s.net();
-    let savings_ratio = if split.savings > 0 {
-        kept.max(0) as f64 / split.savings as f64
-    } else {
-        0.0
-    };
-    let is_current = matches!(s.timing, MonthTiming::Current { .. });
 
     rsx! {
         div { class: "page",
             header { class: "page-head",
                 MonthSwitcher {}
-                div { class: "head-actions",
-                    button { class: "btn primary", onclick: move |_| suggesting.set(true),
-                        Svg { icon: Icon::Sparkle, size: 16 } "Suggest budgets"
-                    }
-                }
             }
             h1 { class: "page-title", "Budgets" }
 
-            section { class: "panel split-panel",
-                header { class: "panel-head",
-                    div {
-                        h2 { class: "panel-title", "50/30/20 split of your income" }
-                        p { class: "panel-sub",
-                            "Needs get half of take-home pay, your savings goal is set aside first, and wants get the rest."
-                        }
-                    }
-                }
-                div { class: "split-rows",
-                    SplitRow { label: "Needs", hint: "Rent, groceries, bills, transport, health", spent: s.needs, target: split.needs }
-                    SplitRow { label: "Wants", hint: "Eating out, shopping, fun", spent: s.wants, target: split.wants }
-                    div { class: "split-row",
-                        div { class: "split-label",
-                            span { class: "split-name", "Savings" }
-                            span { class: "split-hint", "{s.savings_goal_pct}% goal" }
-                        }
-                        div { class: "split-meter",
-                            div { class: if savings_ratio >= 1.0 { "meter good" } else { "meter ok" },
-                                div { class: "meter-fill", style: "width: {(savings_ratio * 100.0).clamp(0.0, 100.0)}%" }
-                            }
-                        }
-                        div { class: "split-values",
-                            span { class: "split-amount", "{cur.format_whole(kept.max(0))}" }
-                            span { class: "split-target",
-                                if is_current { "kept so far of {cur.format_whole(split.savings)}" } else { "kept of {cur.format_whole(split.savings)}" }
-                            }
-                        }
-                    }
-                }
-            }
+            IncomePlanPanel { summary: s.clone() }
 
             section { class: "panel",
                 header { class: "panel-head",
@@ -89,7 +45,7 @@ pub fn Budgets() -> Element {
                 if total_budget > spendable && spendable > 0 {
                     p { class: "inline-alert warning", role: "alert",
                         Svg { icon: Icon::Alert, size: 16 }
-                        "Your limits add up to {cur.format_whole(total_budget - spendable)} more than you can spend. Suggested budgets will rebalance them."
+                        "Your limits add up to {cur.format_whole(total_budget - spendable)} more than you can spend. Lower a few to fit."
                     }
                 }
                 ul { class: "budget-list",
@@ -115,40 +71,208 @@ pub fn Budgets() -> Element {
             }
         }
 
-        if suggesting() {
-            SuggestDialog { on_close: move |_| suggesting.set(false) }
-        }
         if let Some(id) = editing() {
             CategoryDialog { key: "{id}", id, on_close: move |_| editing.set(None) }
         }
     }
 }
 
+/// How the user's own limits and savings goal divide the month's income:
+/// one bar for the whole income, then a row per part with what's spent so far.
 #[component]
-fn SplitRow(label: String, hint: String, spent: i64, target: i64) -> Element {
+fn IncomePlanPanel(summary: MonthSummary) -> Element {
     let cur = PESO;
-    let ratio = if target > 0 {
-        spent as f64 / target as f64
-    } else if spent > 0 {
-        2.0
+    let s = &summary;
+    let plan = IncomePlan::of(s);
+    let is_current = matches!(s.timing, MonthTiming::Current { .. });
+    let is_past = matches!(s.timing, MonthTiming::Past);
+    let is_future = matches!(s.timing, MonthTiming::Future);
+
+    let head = rsx! {
+        header { class: "panel-head",
+            div {
+                h2 { class: "panel-title", "Where your income goes" }
+                p { class: "panel-sub",
+                    if s.savings_goal_pct > 0 {
+                        "Your category limits and {s.savings_goal_pct}% savings goal, as shares of this month's income."
+                    } else {
+                        "Your category limits, as shares of this month's income."
+                    }
+                }
+            }
+        }
+    };
+
+    if plan.income <= 0 {
+        return rsx! {
+            section { class: "panel plan-panel",
+                {head}
+                p { class: "plan-empty",
+                    "Your split shows up here once there's income to divide. Set your monthly take-home pay in Settings, or record income for this month."
+                }
+            }
+        };
+    }
+
+    let [needs_pct, wants_pct, savings_pct, free_pct] = plan.shares();
+    let free = plan.unassigned();
+    // Over-planned months scale the bar to the plan and mark where income ends.
+    let scale = plan.planned().max(plan.income) as f64;
+    let width = |amount: i64| amount.max(0) as f64 / scale * 100.0;
+    let income_mark = plan.income as f64 / scale * 100.0;
+    let bar_label = if free >= 0 {
+        format!(
+            "Needs {needs_pct}%, wants {wants_pct}%, savings {savings_pct}%, left to assign {free_pct}% of income"
+        )
+    } else {
+        format!(
+            "Needs {needs_pct}%, wants {wants_pct}%, savings {savings_pct}% of income: {} more than income",
+            cur.format_whole(-free)
+        )
+    };
+    let income_note = if s.extra_income > 0 {
+        format!(
+            "{} pay + {} extra",
+            cur.format_whole(s.salary),
+            cur.format_whole(s.extra_income)
+        )
+    } else {
+        "Take-home pay".to_string()
+    };
+
+    let kept = s.net().max(0);
+    let savings_ratio = if plan.savings > 0 {
+        kept as f64 / plan.savings as f64
     } else {
         0.0
     };
-    let status = if ratio > 1.0 {
-        format!("{} over", cur.format_whole(spent - target))
+    let savings_status = if plan.savings == 0 {
+        "No savings goal set".to_string()
+    } else if is_future {
+        "Kept at the end of the month".to_string()
+    } else if kept >= plan.savings {
+        if is_current {
+            format!("{} kept so far, goal covered", cur.format_whole(kept))
+        } else {
+            format!("{} kept, goal reached", cur.format_whole(kept))
+        }
+    } else if is_current {
+        format!("{} kept so far", cur.format_whole(kept))
     } else {
-        format!("of {}", cur.format_whole(target))
+        format!(
+            "{} kept, {} short",
+            cur.format_whole(kept),
+            cur.format_whole(plan.savings - kept)
+        )
+    };
+
+    rsx! {
+        section { class: "panel plan-panel",
+            {head}
+            div { class: "plan-total",
+                span { class: "plan-total-label", "Income" }
+                strong { class: "plan-total-amount", "{cur.format_whole(plan.income)}" }
+                span { class: "plan-total-note", "{income_note}" }
+            }
+            div { class: "plan-bar", role: "img", "aria-label": "{bar_label}",
+                if plan.needs > 0 { span { class: "plan-seg needs", style: "width: {width(plan.needs)}%" } }
+                if plan.wants > 0 { span { class: "plan-seg wants", style: "width: {width(plan.wants)}%" } }
+                if plan.savings > 0 { span { class: "plan-seg savings", style: "width: {width(plan.savings)}%" } }
+                if free > 0 { span { class: "plan-seg free", style: "width: {width(free)}%" } }
+                if free < 0 { span { class: "plan-income-mark", style: "left: {income_mark}%" } }
+            }
+            if !plan.has_limits() {
+                p { class: "plan-empty",
+                    "No category limits yet. Set a monthly limit on the categories below and your needs and wants fill in here, as a share of your income."
+                }
+            }
+            ul { class: "plan-rows",
+                if plan.has_limits() {
+                    PlanRow { kind: "needs", label: "Needs", share: needs_pct, planned: plan.needs, spent: s.needs, is_past }
+                    PlanRow { kind: "wants", label: "Wants", share: wants_pct, planned: plan.wants, spent: s.wants, is_past }
+                }
+                li { class: "plan-row",
+                    div { class: "plan-row-head",
+                        span { class: "plan-key savings" }
+                        span { class: "plan-name", "Savings" }
+                        span { class: "plan-share", "{savings_pct}%" }
+                        span { class: "plan-amount", "{cur.format_whole(plan.savings)}" }
+                    }
+                    if plan.savings > 0 && !is_future {
+                        div { class: if savings_ratio >= 1.0 { "meter good" } else { "meter ok" },
+                            div { class: "meter-fill", style: "width: {(savings_ratio * 100.0).clamp(0.0, 100.0)}%" }
+                        }
+                    }
+                    p { class: "plan-status", "{savings_status}" }
+                }
+                if free >= 0 {
+                    li { class: "plan-row",
+                        div { class: "plan-row-head",
+                            span { class: "plan-key free" }
+                            span { class: "plan-name", "Left to assign" }
+                            span { class: "plan-share", "{free_pct}%" }
+                            span { class: "plan-amount", "{cur.format_whole(free)}" }
+                        }
+                        p { class: "plan-status",
+                            if free == 0 {
+                                "Every peso has a job."
+                            } else {
+                                "Not in any limit or savings yet. Give it to a category below, or keep it as a buffer."
+                            }
+                        }
+                    }
+                } else {
+                    li { class: "plan-row over",
+                        div { class: "plan-row-head",
+                            span { class: "plan-key over", Svg { icon: Icon::Alert, size: 14 } }
+                            span { class: "plan-name", "Over-planned" }
+                            span { class: "plan-amount", "{cur.format_whole(-free)}" }
+                        }
+                        p { class: "plan-status",
+                            "Your limits and savings goal add up to more than this month's income. Lower a few limits below."
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn PlanRow(
+    kind: &'static str,
+    label: &'static str,
+    share: u32,
+    planned: i64,
+    spent: i64,
+    is_past: bool,
+) -> Element {
+    let cur = PESO;
+    let over = planned > 0 && spent > planned;
+    let ratio = if planned > 0 { spent as f64 / planned as f64 } else { 0.0 };
+    let status = if planned == 0 {
+        format!("No limits set, {} spent", cur.format_whole(spent))
+    } else if over {
+        format!("{} over, {} spent", cur.format_whole(spent - planned), cur.format_whole(spent))
+    } else if is_past {
+        format!("{} spent, {} unspent", cur.format_whole(spent), cur.format_whole(planned - spent))
+    } else {
+        format!("{} spent, {} left", cur.format_whole(spent), cur.format_whole(planned - spent))
     };
     rsx! {
-        div { class: "split-row",
-            div { class: "split-label",
-                span { class: "split-name", "{label}" }
-                span { class: "split-hint", "{hint}" }
+        li { class: "plan-row",
+            div { class: "plan-row-head",
+                span { class: "plan-key {kind}" }
+                span { class: "plan-name", "{label}" }
+                span { class: "plan-share", "{share}%" }
+                span { class: "plan-amount", "{cur.format_whole(planned)}" }
             }
-            div { class: "split-meter", Meter { ratio } }
-            div { class: "split-values",
-                span { class: "split-amount", "{cur.format_whole(spent)}" }
-                span { class: if ratio > 1.0 { "split-target over" } else { "split-target" }, "{status}" }
+            if planned > 0 {
+                Meter { ratio }
+            }
+            p { class: if over { "plan-status over" } else { "plan-status" },
+                if over { Svg { icon: Icon::Alert, size: 14 } }
+                "{status}"
             }
         }
     }
@@ -175,7 +299,7 @@ fn BudgetRow(
         }
     });
     let mut invalid = use_signal(|| false);
-    // Keep the field in sync when budgets change elsewhere (e.g. suggestions).
+    // Keep the field in sync when budgets change elsewhere (e.g. another device).
     let mut last_budget = use_signal(|| budget);
     if *last_budget.peek() != budget {
         last_budget.set(budget);
@@ -277,7 +401,7 @@ fn AddCategory() -> Element {
                 store.update(|d| result = d.add_category(&name(), kind()));
                 match result {
                     Ok(_) => {
-                        store.notify(format!("Added {}.", name().trim()), None);
+                        store.notify(format!("Added {}.", name().trim()));
                         name.set(String::new());
                         error.set(None);
                     }
@@ -313,65 +437,6 @@ fn AddCategory() -> Element {
 }
 
 #[component]
-fn SuggestDialog(on_close: EventHandler<()>) -> Element {
-    let store = use_store();
-    let cur = PESO;
-    let data = store.data.read();
-    let suggestions = suggest_budgets(&data, (store.month)());
-    let split = split_income(data.settings.salary, data.settings.savings_goal_pct);
-    let rows: Vec<(u64, String, i64, i64)> = suggestions
-        .iter()
-        .filter_map(|(id, amount)| {
-            data.category(*id)
-                .map(|c| (*id, c.name.clone(), c.budget, *amount))
-        })
-        .collect();
-    let no_salary = data.settings.salary <= 0;
-    drop(data);
-    let apply = suggestions.clone();
-    rsx! {
-        Modal { title: "Suggested budgets", on_close: move |_| on_close.call(()), wide: true,
-            if no_salary {
-                p { class: "dialog-text", "Add your monthly take-home pay in Settings first. Suggestions are a share of it." }
-            } else {
-                p { class: "dialog-text",
-                    "From your pay: {cur.format_whole(split.needs)} for needs, {cur.format_whole(split.wants)} for wants and {cur.format_whole(split.savings)} saved. Each category's share leans on what you actually spent over the last three months."
-                }
-                table { class: "data-table",
-                    thead { tr { th { "Category" } th { class: "num", "Current" } th { class: "num", "Suggested" } } }
-                    tbody {
-                        {rows.iter().map(|(id, name, current, suggested)| {
-                            let current = if *current > 0 { cur.format_whole(*current) } else { "None".into() };
-                            rsx! { tr { key: "{id}", td { "{name}" } td { class: "num", "{current}" } td { class: "num strong", "{cur.format_whole(*suggested)}" } } }
-                        })}
-                    }
-                }
-            }
-            div { class: "dialog-actions",
-                button { class: "btn ghost", onclick: move |_| on_close.call(()), "Cancel" }
-                button {
-                    class: "btn primary",
-                    disabled: no_salary,
-                    onclick: move |_| {
-                        let apply = apply.clone();
-                        store.update(move |d| {
-                            for (id, amount) in apply {
-                                if let Some(c) = d.categories.iter_mut().find(|c| c.id == id) {
-                                    c.budget = amount;
-                                }
-                            }
-                        });
-                        store.notify("Suggested budgets applied.", None);
-                        on_close.call(());
-                    },
-                    "Apply suggestions"
-                }
-            }
-        }
-    }
-}
-
-#[component]
 fn CategoryDialog(id: u64, on_close: EventHandler<()>) -> Element {
     let store = use_store();
     let Some(cat) = store.data.peek().category(id).cloned() else {
@@ -394,7 +459,7 @@ fn CategoryDialog(id: u64, on_close: EventHandler<()>) -> Element {
                     store.update(|d| result = d.update_category(id, &name(), kind(), budget));
                     match result {
                         Ok(()) => {
-                            store.notify("Category saved.", None);
+                            store.notify("Category saved.");
                             on_close.call(());
                         }
                         Err(e) => error.set(Some(e.to_string())),

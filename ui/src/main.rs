@@ -128,12 +128,24 @@ fn App() -> Element {
         if (store.load)() != LoadState::Ready {
             return;
         }
-        if store.data.peek().due_subscription_charges(today).is_empty() {
+        let (subs_due, portions_due) = {
+            let data = store.data.peek();
+            (!data.due_subscription_charges(today).is_empty(), data.has_due_portions(today))
+        };
+        if !subs_due && !portions_due {
             return;
         }
-        let mut charged = Vec::new();
-        store.update(|d| charged = d.sync_subscriptions(today));
-        store.notify(subscription_message(&charged), None);
+        let (mut charged, mut billed) = (Vec::new(), Vec::new());
+        store.update(|d| {
+            charged = d.sync_subscriptions(today);
+            billed = d.sync_installments(today);
+        });
+        if !charged.is_empty() {
+            store.notify(subscription_message(&charged));
+        }
+        if !billed.is_empty() {
+            store.notify(components::installments::installment_message(&billed));
+        }
     });
 
     // A new page starts at its top, not wherever the last one was scrolled to.
@@ -217,6 +229,7 @@ fn icon_for(page: Page) -> Icon {
         Page::Subscriptions => Icon::Repeat,
         Page::Accounts => Icon::Card,
         Page::Goals => Icon::Flag,
+        Page::Year => Icon::Pie,
         Page::Assistant => Icon::Sparkle,
         Page::Settings => Icon::Settings,
     }
@@ -294,6 +307,7 @@ fn Shell() -> Element {
                     Page::Subscriptions => rsx! { pages::subscriptions::Subscriptions {} },
                     Page::Accounts => rsx! { pages::accounts::Accounts {} },
                     Page::Goals => rsx! { pages::goals::Goals {} },
+                    Page::Year => rsx! { pages::year::Year {} },
                     Page::Assistant => rsx! { pages::assistant::Assistant {} },
                     Page::Settings => rsx! { pages::settings::Settings {} },
                 }

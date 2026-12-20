@@ -67,6 +67,12 @@ impl YearMonth {
         }
     }
 
+    /// The month `n` months later (earlier when `n` is negative).
+    pub fn add_months(self, n: i32) -> Self {
+        let index = self.year * 12 + self.month as i32 - 1 + n;
+        Self::new(index.div_euclid(12), index.rem_euclid(12) as u32 + 1)
+    }
+
     pub fn contains(self, date: NaiveDate) -> bool {
         date.year() == self.year && date.month() == self.month
     }

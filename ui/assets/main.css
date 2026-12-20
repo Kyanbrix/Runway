@@ -203,7 +203,8 @@ button, input, select { font: inherit; color: inherit; }
   flex-wrap: wrap;
   gap: 12px;
 }
-.head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* The page's main "add" action: a header button here, a floating "+" on phones. */
+.add-fab { margin-left: auto; }
 
 .page-title {
   font-size: 30px;
@@ -303,6 +304,10 @@ select { cursor: pointer; }
 .seg-opt.on { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.12); }
 :root[data-theme="dark"] .seg-opt.on { background: var(--accent-soft); color: var(--accent); }
 .segmented.small .seg-opt { padding: 4px 11px; font-size: 14px; }
+/* The + form's Expense · Income · Send · Move: equal parts, full width. */
+.segmented.four { display: flex; width: 100%; }
+.segmented.four .seg-opt { flex: 1; min-width: 0; justify-content: center; gap: 5px; padding: 7px 6px; }
+@media (max-width: 460px) { .segmented.four .seg-opt svg { display: none; } }
 
 /* ---------- Month switcher ---------- */
 
@@ -383,19 +388,28 @@ select { cursor: pointer; }
 
 /* ---------- Figures strip ---------- */
 
+/* Even tiles. Labels and notes stay on one line so every value lines up. */
 .figures {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
   margin: 0;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
 }
-.figure { padding: 14px 20px 14px 0; }
-.figure + .figure { padding-left: 20px; border-left: 1px solid var(--line); }
-.figure dt { color: var(--ink-2); font-size: 14px; }
-.figure dd { margin: 2px 0 0; display: grid; }
-.figure-value { font-size: 26px; font-weight: 750; letter-spacing: -0.02em; }
-.figure-note { font-size: 13.5px; color: var(--ink-3); }
+.figure {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+.figure dt, .figure-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.figure dt { color: var(--ink-2); font-size: 13.5px; }
+.figure dd { margin: 0; display: grid; gap: 2px; }
+.figure-value { font-size: 24px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.2; white-space: nowrap; }
+.figure-note { font-size: 13px; color: var(--ink-3); }
 .figure.negative .figure-value { color: var(--critical-text); }
 
 /* ---------- Board & panels ---------- */
@@ -579,29 +593,6 @@ select { cursor: pointer; }
 
 /* ---------- Insights ---------- */
 
-.insight-list { display: grid; gap: 10px; }
-.insight {
-  display: grid;
-  grid-template-columns: 112px 1fr;
-  gap: 14px;
-  padding: 14px;
-  border-radius: var(--r-md);
-  background: var(--panel-2);
-  border-left: 4px solid var(--line);
-}
-.insight.critical { border-left-color: var(--critical); background: var(--critical-soft); }
-.insight.warning { border-left-color: var(--warning); background: var(--warning-soft); }
-.insight.good { border-left-color: var(--good); }
-.insight.tip { border-left-color: var(--accent); }
-.insight-badge { display: flex; align-items: flex-start; gap: 6px; font-size: 13.5px; font-weight: 650; padding-top: 1px; }
-.insight.critical .insight-badge { color: var(--critical-text); }
-.insight.warning .insight-badge { color: var(--warning-text); }
-.insight.good .insight-badge { color: var(--good-text); }
-.insight.tip .insight-badge { color: var(--accent); }
-.insight-body { display: grid; gap: 4px; justify-items: start; min-width: 0; }
-.insight-body h3 { font-size: 15.5px; font-weight: 700; line-height: 1.35; }
-.insight-body p { color: var(--ink-2); font-size: 14.5px; max-width: 70ch; }
-.suggestions-preview .insight { grid-template-columns: 1fr; gap: 6px; }
 
 .stack .panel p + p { margin-top: 8px; }
 
@@ -630,11 +621,11 @@ select { cursor: pointer; }
 .tx-meta { font-size: 13.5px; color: var(--ink-2); }
 .tx-amount { font-weight: 700; }
 .tx-amount.income { color: var(--good-text); }
+.tx-amount.spent { color: var(--critical-text); }
 .tx-edit { color: var(--ink-3); opacity: 0; transition: opacity 120ms; }
 .tx-row:hover .tx-edit, .tx-row:focus-visible .tx-edit { opacity: 1; }
 
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.filters select { width: auto; min-width: 180px; }
 .search {
   flex: 1 1 240px;
   display: flex;
@@ -659,19 +650,58 @@ select { cursor: pointer; }
 
 /* ---------- Budgets ---------- */
 
-.split-rows { display: grid; gap: 16px; }
-.split-row {
-  display: grid;
-  grid-template-columns: minmax(150px, 1fr) minmax(120px, 2fr) minmax(150px, auto);
-  align-items: center;
-  gap: 18px;
+/* Where your income goes: one bar for the month's income, then a row per part. */
+.plan-total { display: grid; }
+.plan-total-label { font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+.plan-total-amount { font-size: 26px; font-weight: 750; line-height: 1.2; letter-spacing: -0.02em; }
+.plan-total-note { font-size: 13.5px; color: var(--ink-2); }
+
+.plan-bar { position: relative; display: flex; gap: 2px; height: 14px; margin: 14px 0 4px; }
+.plan-seg { min-width: 3px; border-radius: 4px; background: var(--slot); }
+.plan-seg.needs, .plan-key.needs { --slot: var(--series-1); }
+.plan-seg.wants, .plan-key.wants { --slot: var(--series-2); }
+.plan-seg.savings, .plan-key.savings { --slot: var(--series-3); }
+.plan-seg.free, .plan-key.free {
+  background: repeating-linear-gradient(135deg, var(--axis) 0 2px, transparent 2px 6px);
+  box-shadow: inset 0 0 0 1px var(--axis);
 }
-.split-label, .split-values { display: grid; }
-.split-name { font-weight: 700; }
-.split-hint, .split-target { font-size: 13.5px; color: var(--ink-2); }
-.split-target.over { color: var(--critical-text); font-weight: 600; }
-.split-values { text-align: right; }
-.split-amount { font-weight: 700; font-size: 17px; }
+/* Where income ends when the plan asks for more than it. */
+.plan-income-mark {
+  position: absolute; top: -4px; bottom: -4px;
+  width: 2px; margin-left: -1px; border-radius: 1px;
+  background: var(--ink);
+}
+
+.plan-empty {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+  color: var(--ink-2);
+  font-size: 14px;
+}
+
+.plan-rows {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  column-gap: 28px;
+}
+.plan-row { display: grid; align-content: start; gap: 6px; padding: 12px 0; border-top: 1px solid var(--grid); }
+.plan-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.plan-key { flex: none; width: 12px; height: 12px; border-radius: 4px; background: var(--slot); }
+.plan-name { font-weight: 700; white-space: nowrap; }
+.plan-share { font-size: 14px; color: var(--ink-3); }
+.plan-amount { margin-left: auto; font-weight: 700; font-size: 16px; white-space: nowrap; }
+.plan-status { display: flex; align-items: center; gap: 5px; font-size: 13.5px; color: var(--ink-2); }
+.plan-status > svg { flex: none; }
+.plan-status.over { color: var(--critical-text); font-weight: 600; }
+.plan-row.over { padding: 10px 12px; border-top: 0; border-radius: var(--r-md); background: var(--warning-soft); }
+.plan-row.over .plan-key { width: auto; height: auto; background: none; }
+.plan-row.over .plan-row-head { color: var(--warning-text); }
+.plan-row.over .plan-status { color: var(--warning-text); }
 
 .budget-list { list-style: none; margin: 0; padding: 0; }
 .budget-row {
@@ -781,6 +811,19 @@ select { cursor: pointer; }
 .dialog-head h2 { font-size: 20px; font-weight: 750; letter-spacing: -0.015em; }
 .dialog-text { color: var(--ink-2); margin-bottom: 16px; max-width: 60ch; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+/* A destructive action reads as text, set apart from Cancel and Save, so it
+   never competes with the main button. */
+.dialog-actions .btn.danger-text { border-color: transparent; background: transparent; padding-inline: 10px; }
+.dialog-actions .btn.danger-text:hover:not(:disabled) { border-color: transparent; background: var(--critical-soft); }
+
+@media (max-width: 760px) {
+  /* Phones: Cancel and the main button split one full-width row within thumb
+     reach; Delete moves underneath on its own, away from Save. */
+  .dialog-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .dialog-actions .btn { width: 100%; min-height: 48px; }
+  .dialog-actions .btn:only-child { grid-column: 1 / -1; }
+  .dialog-actions .btn.danger-text { grid-column: 1 / -1; order: 1; margin: 0; min-height: 44px; }
+}
 
 .tx-form { display: grid; gap: 16px; }
 .amount-input {
@@ -896,7 +939,7 @@ select { cursor: pointer; }
 }
 .plan-preview {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   overflow: hidden;
@@ -956,7 +999,7 @@ select { cursor: pointer; }
 }
 .account-icon.savings, .account-icon.goal { background: var(--accent-soft); color: var(--accent); }
 .account-icon.debit { background: var(--accent); color: var(--accent-ink); }
-.big-figure.negative, .money-amount.negative { color: var(--critical-text); }
+.big-figure.negative { color: var(--critical-text); }
 .account-balance, .goal-amounts { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .big-figure { font-size: 26px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; }
 .goal-pct { margin-left: auto; font-weight: 700; color: var(--ink-2); }
@@ -1007,31 +1050,6 @@ select { cursor: pointer; }
 .swatch.transfer { background: transparent; border: 2px solid var(--ink-3); border-radius: 50%; }
 .tx-amount.transfer { color: var(--ink-2); font-weight: 600; }
 
-.money-panel .money-rows { display: grid; gap: 0; }
-.money-row {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 2px 12px;
-  padding: 10px 0;
-  border-top: 1px solid var(--grid);
-  width: 100%;
-  text-align: left;
-  font: inherit;
-  color: inherit;
-  background: none;
-  border-left: 0;
-  border-right: 0;
-  border-bottom: 0;
-  cursor: pointer;
-}
-.money-row:first-child { border-top: 0; }
-.money-row:hover .money-name { text-decoration: underline; }
-.money-name { font-weight: 650; display: flex; align-items: center; gap: 8px; min-width: 0; }
-.money-amount { font-weight: 700; text-align: right; }
-.money-meta { font-size: 13.5px; color: var(--ink-2); }
-.money-meta.due-soon { color: var(--warning-text); font-weight: 600; }
-.money-meta.overdue { color: var(--critical-text); font-weight: 650; }
-.money-row .meter { grid-column: 1 / -1; height: 6px; }
 
 /* ---------- Card bills ---------- */
 .bill {
@@ -1076,6 +1094,11 @@ select { cursor: pointer; }
 }
 .tx-row.paused .tx-title, .tx-row.paused .tx-amount { color: var(--ink-3); }
 .tx-row.paused .swatch { opacity: 0.45; }
+/* Installment plans under a credit card's details. */
+.installments { display: grid; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--grid); }
+.installments-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.installments-title { font-size: 15px; font-weight: 700; }
+.installments-empty { font-size: 14px; }
 .check { display: flex; align-items: flex-start; gap: 10px; font-size: 14.5px; cursor: pointer; }
 .check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
 .field-hint.block { display: block; margin-top: 2px; }
@@ -1092,15 +1115,11 @@ select { cursor: pointer; }
 }
 
 @media (max-width: 860px) {
-  .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .figure:nth-child(3) { padding-left: 0; border-left: 0; }
-  .figure:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .budget-row { grid-template-columns: 1fr auto; }
   .budget-meter { grid-column: 1 / -1; grid-row: 2; }
   .budget-input { grid-column: 1; grid-row: 3; max-width: 200px; }
   .budget-row .icon-btn { grid-column: 2; grid-row: 1; }
-  .split-row { grid-template-columns: 1fr auto; }
-  .split-meter { grid-column: 1 / -1; grid-row: 2; }
 }
 
 @media (max-width: 760px) {
@@ -1190,15 +1209,37 @@ select { cursor: pointer; }
   .more-tile.on { border-color: var(--accent); background: var(--accent-soft); }
   .more-tile:focus-visible { outline-offset: 2px; border-radius: 14px; }
   .figures.three { grid-template-columns: 1fr; }
-  .figures.three .figure { padding-left: 0; border-left: 0; }
-  .figures.three .figure + .figure { border-top: 1px solid var(--line); }
   .toast { bottom: 84px; }
   .hero { padding: 22px; }
-  .insight { grid-template-columns: 1fr; gap: 6px; }
   .page-title { font-size: 25px; }
-  .plan-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .plan-preview div:nth-child(3) { border-left: 0; }
-  .plan-preview div:nth-child(n + 3) { border-top: 1px solid var(--line); }
+
+  /* Floating "+" in the bottom-right corner, just above the tab bar. */
+  .add-fab {
+    position: fixed;
+    right: 18px;
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    z-index: 25;
+    width: 56px;
+    height: 56px;
+    min-height: 0;
+    padding: 0;
+    border-radius: 18px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.3), 0 2px 6px rgb(0 0 0 / 0.18);
+  }
+  .add-fab .icon { width: 24px; height: 24px; }
+  .add-fab:active { transform: scale(0.96); }
+  /* Visible to screen readers only: the button already has its label. */
+  .add-fab-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Room so the button never covers the last row, and toasts sit above it. */
+  .page:has(.add-fab) { padding-bottom: 72px; }
+  body:has(.add-fab) .toast { bottom: calc(152px + env(safe-area-inset-bottom, 0px)); }
 }
 
 /* ---------- Debit cards ---------- */
@@ -1333,11 +1374,9 @@ select { cursor: pointer; }
 
 /* ---------- Wallet (Cards & savings) ---------- */
 
-.wallet-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; color: var(--ink-2); }
-.wallet-have { font-size: 28px; font-weight: 750; letter-spacing: -0.02em; color: var(--ink); }
-.wallet-have.negative { color: var(--critical-text); }
-.wallet-parts { flex-basis: 100%; font-size: 13.5px; }
 
+/* The page's own gap spaces its sections; the note's margin would double it. */
+.wallet-page .cover-note { margin-bottom: 0; }
 .wallet { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px; }
 .wallet-arrow:disabled { opacity: 0.3; cursor: default; }
 .wallet-track {
@@ -1435,11 +1474,110 @@ select { cursor: pointer; }
 }
 .wallet-dot.on::before { inset: 8px 3px; background: var(--accent); }
 
+/* Options menu (page header): a small popover under its "⋯" button. */
+.menu-wrap { position: relative; }
+.menu-btn[aria-expanded="true"] { background: var(--panel-2); }
+.menu-backdrop { position: fixed; inset: 0; z-index: 40; }
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 41;
+  min-width: 200px;
+  display: grid;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.28);
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.menu-item:hover, .menu-item:focus-visible { background: var(--panel-2); }
+.menu-item.danger { color: var(--critical-text); }
+.menu-sep { height: 1px; margin: 6px 4px; background: var(--grid); }
+
 .wallet-details { display: grid; gap: 14px; }
 .wallet-details > .panel-head { margin-bottom: 0; }
 .wallet-details .inline-alert { margin: 0; }
-.wallet-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.wallet-manage { display: flex; justify-content: space-between; gap: 8px; }
+.wallet-details .inline-alert.warning { align-items: flex-start; line-height: 1.4; }
+.wallet-details .inline-alert svg { flex: none; margin-top: 2px; }
+
+/* Money in / out for the month, side by side. */
+.flow-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.flow-tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+  padding: 12px;
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  min-width: 0;
+}
+.flow-icon {
+  grid-row: 1;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.flow-icon.out { background: var(--panel); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line); }
+.flow-label { grid-row: 1; font-size: 13.5px; color: var(--ink-2); }
+.flow-amount {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.flow-period { grid-column: 1 / -1; font-size: 12.5px; color: var(--ink-3); }
+
+/* Payday: when the next salary lands and how much. */
+.payday-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+.payday-icon {
+  display: grid;
+  place-items: center;
+  align-self: start;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.payday-text { display: grid; gap: 1px; min-width: 0; }
+.payday-label { font-size: 12.5px; color: var(--ink-2); }
+.payday-title { font-weight: 650; font-size: 15px; }
+.payday-title .muted { font-weight: 450; }
+.payday-sub { font-size: 13px; color: var(--ink-2); }
+.payday-amount { font-weight: 700; font-size: 15px; white-space: nowrap; }
+.balance-note { margin: 0; font-size: 12.5px; color: var(--ink-3); }
 
 .wallet-empty { display: grid; justify-items: center; gap: 10px; padding: 32px 20px; text-align: center; }
 .wallet-empty > svg { color: var(--accent); }
@@ -1484,3 +1622,82 @@ select { cursor: pointer; }
   .wallet-track { scroll-behavior: auto; }
   .wallet-card, .wallet-dot::before { transition: none; }
 }
+
+/* ---------- Year in spending ---------- */
+
+.year-layout { display: grid; gap: 22px; align-items: center; }
+@media (min-width: 861px) {
+  .year-layout { grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 36px; }
+}
+
+/* The ring, with the total (or the hovered category) in the middle. */
+.donut { position: relative; width: min(100%, 260px); margin: 0 auto; aspect-ratio: 1; }
+.donut svg { display: block; width: 100%; height: 100%; }
+.donut-track { fill: none; stroke: var(--grid); stroke-width: 26; }
+.donut-slice {
+  fill: none;
+  stroke: var(--slot);
+  stroke-width: 26;
+  cursor: pointer;
+  transition: opacity 140ms ease, stroke-width 140ms ease;
+}
+.donut-slice.dim { opacity: 0.3; }
+.donut-slice:focus-visible { outline: none; stroke-width: 30; }
+.donut-center {
+  position: absolute;
+  inset: 22%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 2px;
+  text-align: center;
+  pointer-events: none;
+}
+.donut-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.donut-value { font-size: 20px; font-weight: 750; letter-spacing: -0.02em; white-space: nowrap; }
+.donut-note { font-size: 12px; color: var(--ink-3); }
+
+/* Ranked categories: dot, name, share on the first line, amount and bar under it. */
+.year-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.year-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 4px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 10px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.year-row:hover, .year-row.on, .year-row:focus-visible { background: var(--panel-2); }
+.year-row .swatch { border-radius: 50%; }
+.year-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.year-pct { font-weight: 650; font-size: 14px; }
+.year-amount { grid-column: 2 / -1; font-size: 13px; color: var(--ink-2); }
+.year-bar {
+  grid-column: 2 / -1;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--grid);
+  overflow: hidden;
+}
+.year-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--slot); }
+
+/* Category purchases sheet. */
+.sheet-sub { margin: -8px 0 14px; color: var(--ink-2); font-size: 14px; }
+.sheet-months { display: grid; gap: 14px; }
+.sheet-month .day-head h3 { font-size: 14px; font-weight: 700; }

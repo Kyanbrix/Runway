@@ -1,14 +1,9 @@
 use dioxus::prelude::*;
-use finance_core::{
-    PESO,
-    GoalState, HEALTHY_UTILIZATION, MonthSummary, MonthTiming, Pace, TxKind, YearMonth,
-    card_statuses, debit_statuses, generate_insights, goal_statuses, pace_sentence, savings_statuses,
-};
+use finance_core::{MonthSummary, MonthTiming, PESO, Pace, TxKind, pace_sentence};
 
 use crate::components::charts::{ChartCard, DailyBars, PaceLine, Part, SegmentedBar, slot_class};
 use crate::components::icons::{Icon, Svg};
-use crate::components::widgets::{InsightItem, MonthSwitcher};
-use crate::pages::accounts::due_phrase;
+use crate::components::widgets::MonthSwitcher;
 use crate::pages::transactions::TxRow;
 use crate::store::{Editor, Page, use_store};
 
@@ -24,12 +19,6 @@ pub fn Overview() -> Element {
     });
     let s = summary.read();
     let cur = PESO;
-
-    let insights = {
-        let data = store.data.read();
-        let prev = MonthSummary::compute(&data, s.month.prev(), (store.today)());
-        generate_insights(&data, &s, Some(&prev))
-    };
 
     let recent: Vec<_> = {
         let data = store.data.read();
@@ -83,14 +72,6 @@ pub fn Overview() -> Element {
         div { class: "page",
             header { class: "page-head",
                 MonthSwitcher {}
-                div { class: "head-actions",
-                    button { class: "btn ghost", onclick: move |_| editor.set(Some(Editor::New(TxKind::Income))),
-                        Svg { icon: Icon::Plus, size: 16 } "Add income"
-                    }
-                    button { class: "btn primary", onclick: move |_| editor.set(Some(Editor::New(TxKind::Expense))),
-                        Svg { icon: Icon::Plus, size: 16 } "Add expense"
-                    }
-                }
             }
 
             Hero { summary: s.clone() }
@@ -103,7 +84,7 @@ pub fn Overview() -> Element {
                 Figure { label: if matches!(s.timing, MonthTiming::Past) { "Kept" } else { "Kept so far" }, value: cur.format_whole(s.net()),
                     note: format!("Goal {}", cur.format_whole(s.savings_target())), negative: s.net() < 0 }
                 if matches!(s.timing, MonthTiming::Current { .. }) {
-                    Figure { label: "Month-end estimate", value: cur.format_whole(s.projected_spend()),
+                    Figure { label: "By month end", value: cur.format_whole(s.projected_spend()),
                         note: format!("Plan {}", cur.format_whole(s.spendable())), negative: s.projected_spend() > s.spendable() && has_spending }
                 } else {
                     Figure { label: "Savings rate", value: format!("{:.0}%", s.savings_rate() * 100.0),
@@ -168,8 +149,8 @@ pub fn Overview() -> Element {
                     }
                 }
 
-                div { class: "span-7 stack",
                 ChartCard {
+                    class: "span-7",
                     title: "Spending against plan",
                     subtitle: "Running total against an even pace. Big one-off payments like rent count on the day you pay them.",
                     table: rsx! {
@@ -190,7 +171,7 @@ pub fn Overview() -> Element {
                     }
                 }
 
-                section { class: "panel",
+                section { class: "panel span-5",
                     header { class: "panel-head",
                         h2 { class: "panel-title", "Recent activity" }
                         button { class: "btn link", onclick: move |_| store.go(Page::Transactions), "All transactions" }
@@ -205,20 +186,6 @@ pub fn Overview() -> Element {
                             {recent.into_iter().map(|t| rsx! { TxRow { key: "{t.id}", tx: t.clone(), show_date: true } })}
                         }
                     }
-                }
-                }
-
-                div { class: "span-5 stack",
-                section { class: "panel suggestions-preview",
-                    header { class: "panel-head",
-                        h2 { class: "panel-title", "Suggestions" }
-                        button { class: "btn link", onclick: move |_| store.go(Page::Assistant), "Ask the AI" }
-                    }
-                    div { class: "insight-list",
-                        {insights.iter().take(3).enumerate().map(|(i, ins)| rsx! { InsightItem { key: "{i}", insight: ins.clone() } })}
-                    }
-                }
-                MoneyPanel {}
                 }
 
             }
@@ -307,7 +274,7 @@ fn Hero(summary: MonthSummary) -> Element {
                     cur.format_whole(left),
                     if s.upcoming_total() > 0 {
                         format!(
-                            "Daily allowance {} for the {} days still to go, after setting aside {} for subscriptions due later",
+                            "Daily allowance {} for the {} days still to go, after setting aside {} for subscriptions and installments due later",
                             cur.format_whole(s.daily_allowance()),
                             s.days_left(),
                             cur.format_whole(s.upcoming_total())
@@ -400,126 +367,6 @@ fn Hero(summary: MonthSummary) -> Element {
                         span { "{left_line}" }
                     }
                     p { class: "pace-sentence", "{sentence}" }
-                }
-            }
-        }
-    }
-}
-
-/// Cards (what's owed, when it's due), savings and goal progress at a glance.
-#[component]
-fn MoneyPanel() -> Element {
-    let store = use_store();
-    let today = (store.today)();
-    let now = YearMonth::of(today);
-    let data = store.data.read();
-    let mut cards = card_statuses(&data, today, now);
-    let savings = savings_statuses(&data, now);
-    let debits = debit_statuses(&data, today, now);
-    let goals: Vec<_> = goal_statuses(&data, today, now)
-        .into_iter()
-        .filter(|g| g.state != GoalState::Reached)
-        .take(3)
-        .collect();
-    drop(data);
-    let cur = PESO;
-    // Most urgent bill first.
-    cards.sort_by_key(|c| (c.overdue.is_none(), c.amount_due == 0, c.days_until_due));
-    let saved: i64 = savings.iter().map(|a| a.balance).sum();
-    let nothing = cards.is_empty() && savings.is_empty() && goals.is_empty() && debits.is_empty();
-
-    rsx! {
-        section { class: "panel money-panel",
-            header { class: "panel-head",
-                h2 { class: "panel-title", "Your money" }
-                if !nothing {
-                    button { class: "btn link", onclick: move |_| store.go(Page::Accounts), "Manage" }
-                }
-            }
-            if nothing {
-                div { class: "empty",
-                    p { "Add your debit and credit cards to see what you have, what's due and your progress here." }
-                    div { class: "button-row",
-                        button { class: "btn ghost small", onclick: move |_| store.go(Page::Accounts), "Add a card" }
-                        button { class: "btn ghost small", onclick: move |_| store.go(Page::Goals), "Create a goal" }
-                    }
-                }
-            } else {
-                div { class: "money-rows",
-                    for a in debits {
-                        button {
-                            key: "debit-{a.account_id}",
-                            class: "money-row",
-                            onclick: move |_| store.go(Page::Accounts),
-                            span { class: "money-name", Svg { icon: Icon::Wallet, size: 16 } "{a.name}" }
-                            span { class: if a.balance < 0 { "money-amount negative" } else { "money-amount" },
-                                if a.balance < 0 { "−{cur.format_whole(-a.balance)}" } else { "{cur.format_whole(a.balance)}" }
-                            }
-                            if let Some(next) = a.next_payday.filter(|_| a.payday_amount > 0) {
-                                span { class: "money-meta", "Payday {next.format(\"%b %-d\")}" }
-                            } else {
-                                span { class: "money-meta", "Available to spend" }
-                            }
-                        }
-                    }
-                    for c in cards {
-                        {
-                            let (meta_class, meta) = if let Some((date, unpaid)) = c.overdue {
-                                ("money-meta overdue", format!("{} overdue since {}", cur.format(unpaid), date.format("%b %-d")))
-                            } else if c.amount_due > 0 && c.statement_open {
-                                ("money-meta", format!("{} on next bill, due {}", cur.format_whole(c.amount_due), c.next_due.format("%b %-d")))
-                            } else if c.amount_due > 0 {
-                                (
-                                    if c.days_until_due <= 7 { "money-meta due-soon" } else { "money-meta" },
-                                    format!("{} due {}", cur.format(c.amount_due), due_phrase(c.days_until_due)),
-                                )
-                            } else {
-                                ("money-meta", format!("Nothing due by {}", c.next_due.format("%b %-d")))
-                            };
-                            let state = if c.utilization >= 0.9 { "critical" } else if c.utilization > HEALTHY_UTILIZATION { "warning" } else { "ok" };
-                            rsx! {
-                                button {
-                                    key: "card-{c.card_id}",
-                                    class: "money-row",
-                                    onclick: move |_| store.go(Page::Accounts),
-                                    span { class: "money-name", Svg { icon: Icon::Card, size: 16 } "{c.name}" }
-                                    span { class: "money-amount", "{cur.format_whole(c.balance)}" }
-                                    span { class: "{meta_class}", "{meta}" }
-                                    span { class: "money-meta", "of {cur.format_whole(c.limit)}" }
-                                    div { class: "meter {state}",
-                                        div { class: "meter-fill", style: "width: {(c.utilization * 100.0).clamp(0.0, 100.0)}%" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !savings.is_empty() {
-                        button {
-                            class: "money-row",
-                            onclick: move |_| store.go(Page::Accounts),
-                            span { class: "money-name", Svg { icon: Icon::PiggyBank, size: 16 } "Savings" }
-                            span { class: "money-amount", "{cur.format_whole(saved)}" }
-                        }
-                    }
-                    for g in goals {
-                        button {
-                            key: "goal-{g.goal_id}",
-                            class: "money-row",
-                            onclick: move |_| store.go(Page::Goals),
-                            span { class: "money-name", Svg { icon: Icon::Flag, size: 16 } "{g.name}" }
-                            span { class: "money-amount", "{(g.progress * 100.0).min(100.0):.0}%" }
-                            span { class: if g.state == GoalState::Behind { "money-meta due-soon" } else { "money-meta" },
-                                if let Some(m) = g.monthly_needed {
-                                    "{g.state.label()}. Needs {cur.format_whole(m)} a month"
-                                } else {
-                                    "{cur.format_whole(g.saved.max(0))} of {cur.format_whole(g.target)}"
-                                }
-                            }
-                            div { class: "meter",
-                                div { class: "meter-fill", style: "width: {(g.progress * 100.0).min(100.0)}%" }
-                            }
-                        }
-                    }
                 }
             }
         }

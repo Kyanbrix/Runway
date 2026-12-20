@@ -31,18 +31,20 @@ pub enum Page {
     Subscriptions,
     Accounts,
     Goals,
+    Year,
     Assistant,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::Overview,
         Page::Transactions,
         Page::Budgets,
         Page::Subscriptions,
         Page::Accounts,
         Page::Goals,
+        Page::Year,
         Page::Assistant,
         Page::Settings,
     ];
@@ -54,6 +56,7 @@ impl Page {
             Page::Accounts => "Cards",
             Page::Subscriptions => "Subs",
             Page::Assistant => "AI",
+            Page::Year => "Year",
             other => other.label(),
         }
     }
@@ -66,6 +69,7 @@ impl Page {
             Page::Subscriptions => "Subscriptions",
             Page::Accounts => "Cards & savings",
             Page::Goals => "Goals",
+            Page::Year => "Year in spending",
             Page::Assistant => "AI assistant",
             Page::Settings => "Settings",
         }
@@ -96,7 +100,8 @@ pub enum Editor {
 pub struct Toast {
     pub id: u64,
     pub message: String,
-    pub undo: Option<Transaction>,
+    /// What Undo puts back (a deleted transaction, with a move's fee).
+    pub undo: Vec<Transaction>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +112,8 @@ pub enum ConfirmAction {
     DeleteGoal(u64),
     DeleteSubscription(u64),
     DeleteDebit(u64),
+    DeleteInstallment(u64),
+    PayOffInstallment(u64),
     LoadSample,
     EraseAll,
     SignOut,
@@ -133,8 +140,6 @@ pub struct Store {
     pub editor: Signal<Option<Editor>>,
     pub toast: Signal<Option<Toast>>,
     pub confirm: Signal<Option<ConfirmRequest>>,
-    /// Category preselected on the Transactions page (set from other pages).
-    pub category_filter: Signal<Option<u64>>,
     /// Transactions page: only those that used this card or account.
     pub account_filter: Signal<Option<u64>>,
     /// The phone app can remind about subscriptions (see `reminders`).
@@ -182,7 +187,6 @@ impl Store {
             editor: Signal::new(None),
             toast: Signal::new(None),
             confirm: Signal::new(None),
-            category_filter: Signal::new(None),
             account_filter: Signal::new(None),
             reminders_available: Signal::new(false),
             reminders_scheduled: Signal::new(None),
@@ -295,7 +299,7 @@ impl Store {
 
     async fn finish_sign_out(mut self) {
         if let Err(e) = bridge::auth_sign_out().await {
-            self.notify(format!("Couldn't sign out: {e}"), None);
+            self.notify(format!("Couldn't sign out: {e}"));
             return;
         }
         // The files are gone; don't save the empty data back.
@@ -328,7 +332,7 @@ impl Store {
                     Ok(round) => {
                         self.sync_error.set(None);
                         if round.from_other_device {
-                            self.notify("Updated with changes from your other device.", None);
+                            self.notify("Updated with changes from your other device.");
                         }
                         if round.lost_race {
                             self.sync_again.set(true);
@@ -470,7 +474,7 @@ impl Store {
                 Ok(text) => {
                     self.ai_chat.write().push(ChatMessage::assistant(text));
                     if *self.page.peek() != Page::Assistant {
-                        self.notify("The AI assistant replied.", None);
+                        self.notify("The AI assistant replied.");
                     }
                 }
                 Err(e) if e == SESSION_ENDED => self.session_ended(),
@@ -480,7 +484,12 @@ impl Store {
         });
     }
 
-    pub fn notify(mut self, message: impl Into<String>, undo: Option<Transaction>) {
+    pub fn notify(self, message: impl Into<String>) {
+        self.notify_undo(message, Vec::new());
+    }
+
+    /// A message with Undo, which puts `undo` back.
+    pub fn notify_undo(mut self, message: impl Into<String>, undo: Vec<Transaction>) {
         let id = *self.toast_seq.peek() + 1;
         self.toast_seq.set(id);
         self.toast.set(Some(Toast {
@@ -521,7 +530,7 @@ impl Store {
                 Err(e) => {
                     // Try again on the next change.
                     self.reminders_scheduled.set(None);
-                    self.notify(format!("Couldn't set subscription reminders: {e}"), None);
+                    self.notify(format!("Couldn't set subscription reminders: {e}"));
                 }
             }
         });
@@ -530,11 +539,6 @@ impl Store {
     /// Opens Transactions showing only what used this card or account.
     pub fn show_account(mut self, id: u64) {
         self.account_filter.set(Some(id));
-        self.page.set(Page::Transactions);
-    }
-
-    pub fn show_category(mut self, id: u64) {
-        self.category_filter.set(Some(id));
         self.page.set(Page::Transactions);
     }
 

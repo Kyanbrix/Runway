@@ -27,13 +27,26 @@ pub struct DebitAccount {
     /// load for accounts saved before colours existed.
     #[serde(default)]
     pub color_slot: Option<u8>,
+    /// A bank account or an e-wallet (GCash, Maya). Both work the same way.
+    #[serde(default)]
+    pub kind: AccountKind,
 }
 
-/// Fields for a new or edited debit card.
+/// What kind of account money sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountKind {
+    #[default]
+    Bank,
+    EWallet,
+}
+
+/// Fields for a new or edited debit card or e-wallet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebitInput {
     pub name: String,
     pub paydays: Vec<u8>,
+    pub kind: AccountKind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,17 +61,23 @@ pub struct DebitStatus {
     pub next_payday: Option<NaiveDate>,
     /// Salary arriving on each payday.
     pub payday_amount: i64,
+    pub kind: AccountKind,
 }
 
 impl DebitAccount {
     /// +amount for money in, -amount for money out, 0 if the transaction doesn't touch it.
     fn flow(&self, t: &Transaction) -> i64 {
+        if t.kind == TxKind::Move {
+            let out = if t.debit == Some(self.id) { -t.amount } else { 0 };
+            let into = if t.account == Some(self.id) { t.amount } else { 0 };
+            return out + into;
+        }
         if t.debit != Some(self.id) {
             return 0;
         }
         match t.kind {
             TxKind::Income | TxKind::SavingsWithdrawal => t.amount,
-            TxKind::Expense | TxKind::CardPayment | TxKind::SavingsDeposit => -t.amount,
+            TxKind::Expense | TxKind::CardPayment | TxKind::SavingsDeposit | TxKind::Move => -t.amount,
         }
     }
 
@@ -146,6 +165,7 @@ pub fn debit_status(data: &AppData, account: &DebitAccount, today: NaiveDate, mo
         month_out,
         next_payday: account.next_payday(today),
         payday_amount: account.payday_amounts(data.settings.salary).first().copied().unwrap_or(0),
+        kind: account.kind,
     }
 }
 
@@ -183,7 +203,16 @@ impl AppData {
         if !paydays.is_empty() {
             self.clear_paydays();
         }
-        self.debit_accounts.push(DebitAccount { id, name, balance, balance_date: as_of, balance_from_id, paydays, color_slot: None });
+        self.debit_accounts.push(DebitAccount {
+            id,
+            name,
+            balance,
+            balance_date: as_of,
+            balance_from_id,
+            paydays,
+            color_slot: None,
+            kind: input.kind,
+        });
         self.assign_wallet_colors();
         Ok(id)
     }
@@ -206,6 +235,7 @@ impl AppData {
         let acct = self.debit_accounts.iter_mut().find(|a| a.id == id).expect("checked above");
         acct.name = name;
         acct.paydays = paydays;
+        acct.kind = input.kind;
         Ok(())
     }
 
@@ -227,13 +257,20 @@ impl AppData {
         Ok(())
     }
 
-    /// Removes a debit card. Its transactions stay and count as cash.
+    /// Removes a debit card or e-wallet. Its transactions stay and count as
+    /// cash; a move that becomes cash to cash goes (its fee stays as spending).
     pub fn delete_debit(&mut self, id: u64) -> Result<(), DataError> {
         let idx = self.debit_accounts.iter().position(|a| a.id == id).ok_or(DataError::NotFound)?;
         self.debit_accounts.remove(idx);
-        for t in self.transactions.iter_mut().filter(|t| t.debit == Some(id)) {
-            t.debit = None;
+        for t in self.transactions.iter_mut() {
+            if t.debit == Some(id) {
+                t.debit = None;
+            }
+            if t.kind == TxKind::Move && t.account == Some(id) {
+                t.account = None;
+            }
         }
+        self.drop_empty_moves();
         for s in self.subscriptions.iter_mut().filter(|s| s.debit == Some(id)) {
             s.debit = None;
         }
@@ -256,13 +293,13 @@ mod tests {
     }
 
     fn tx(kind: TxKind, amount: i64, date: NaiveDate, debit: Option<u64>) -> TxInput {
-        TxInput { kind, amount, category_id: 2, date, note: String::new(), account: None, goal: None, debit }
+        TxInput { kind, amount, category_id: 2, date, note: String::new(), account: None, goal: None, debit, recipient: None }
     }
 
     fn setup(paydays: Vec<u8>) -> (AppData, u64) {
         let mut data = AppData::default();
         data.settings.salary = 4_000_000;
-        let id = data.add_debit(DebitInput { name: "BPI Debit".into(), paydays }, 1_000_000, d(12, 1)).unwrap();
+        let id = data.add_debit(DebitInput { name: "BPI Debit".into(), paydays, kind: crate::debit::AccountKind::Bank }, 1_000_000, d(12, 1)).unwrap();
         (data, id)
     }
 
@@ -345,15 +382,15 @@ mod tests {
     #[test]
     fn salary_goes_to_one_account_and_removal_turns_to_cash() {
         let (mut data, first) = setup(vec![15, 30]);
-        let second = data.add_debit(DebitInput { name: "GCash".into(), paydays: vec![10] }, 0, d(12, 1)).unwrap();
+        let second = data.add_debit(DebitInput { name: "GCash".into(), paydays: vec![10], kind: crate::debit::AccountKind::Bank }, 0, d(12, 1)).unwrap();
         assert!(data.debit_account(first).unwrap().paydays.is_empty());
         assert_eq!(data.payday_account().map(|a| a.id), Some(second));
         assert_eq!(
-            data.add_debit(DebitInput { name: "gcash".into(), paydays: vec![] }, 0, d(12, 1)),
+            data.add_debit(DebitInput { name: "gcash".into(), paydays: vec![], kind: crate::debit::AccountKind::Bank }, 0, d(12, 1)),
             Err(DataError::DuplicateName)
         );
         assert_eq!(
-            data.update_debit(first, DebitInput { name: "BPI Debit".into(), paydays: vec![1, 2, 3] }),
+            data.update_debit(first, DebitInput { name: "BPI Debit".into(), paydays: vec![1, 2, 3], kind: crate::debit::AccountKind::Bank }),
             Err(DataError::InvalidDay)
         );
         let t = data.add_transaction(tx(TxKind::Expense, 5_000, d(12, 2), Some(first))).unwrap();

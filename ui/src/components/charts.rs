@@ -150,6 +150,10 @@ fn use_width() -> Signal<f64> {
 // Daily spending columns with the daily allowance as a reference line.
 // ---------------------------------------------------------------------------
 
+/// Space between the centres of two day labels so they don't touch ("20" next
+/// to "21" in the bold today style is about 24px wide).
+const MIN_LABEL_GAP: f64 = 26.0;
+
 #[component]
 pub fn DailyBars(
     values: Vec<i64>,
@@ -252,7 +256,11 @@ pub fn DailyBars(
                     text { class: "ref-label", x: "{w - mr}", y: "{allowance_y - 6.0}", text_anchor: "end", "{allowance_label}" }
                 }
                 // X ticks
-                {(0..n).filter(|i| i % label_every == 0 || Some(*i) == today).map(|i| {
+                {(0..n).filter(|i| {
+                    // Today's label wins: drop a regular label close enough to overlap it.
+                    let clear_of_today = today.is_none_or(|t| (t.abs_diff(*i) as f64) * band >= MIN_LABEL_GAP);
+                    Some(*i) == today || (i % label_every == 0 && clear_of_today)
+                }).map(|i| {
                     let x = ml + band * i as f64 + band / 2.0;
                     let is_today = Some(i) == today;
                     rsx! {
@@ -496,6 +504,108 @@ pub fn SegmentedBar(parts: Vec<Part>) -> Element {
             }
             p { class: "segbar-detail", "aria-live": "polite",
                 {detail.unwrap_or_else(|| "Hover or focus a block for its amount.".to_string())}
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A ring split into parts (the Year page): hover or focus a slice to read it
+// in the middle, tap it to pick it.
+// ---------------------------------------------------------------------------
+
+/// Smallest arc drawn for a slice, in ring units (the ring is 200 across and
+/// about 500 around), so tiny categories stay a visible, tappable sliver.
+const MIN_ARC: f64 = 3.0;
+
+#[component]
+pub fn Donut(
+    parts: Vec<Part>,
+    center_label: String,
+    center_value: String,
+    #[props(default)] center_note: String,
+    selected: Signal<Option<usize>>,
+    on_pick: EventHandler<usize>,
+) -> Element {
+    let cur = PESO;
+    let mut selected = selected;
+    let total: i64 = parts.iter().map(|p| p.amount).sum();
+    const R: f64 = 80.0;
+    let circumference = 2.0 * std::f64::consts::PI * R;
+    // Shares, with tiny ones raised so their arc (after the gap) is at least
+    // MIN_ARC, and the rest scaled to fit.
+    let gap = if parts.len() > 1 { 1.5 } else { 0.0 };
+    let min_share = (MIN_ARC + gap) / circumference;
+    let raw: Vec<f64> = parts.iter().map(|p| (p.amount as f64 / total.max(1) as f64).max(min_share)).collect();
+    let sum: f64 = raw.iter().sum::<f64>().max(f64::EPSILON);
+    let mut start = 0.0;
+    let slices: Vec<(usize, f64, f64)> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let len = r / sum * circumference;
+            let slice = (i, start, (len - gap).max(MIN_ARC));
+            start += len;
+            slice
+        })
+        .collect();
+    let picked = selected().filter(|i| *i < parts.len());
+    let (label, value, note) = match picked.and_then(|i| parts.get(i)) {
+        Some(p) => (
+            p.name.clone(),
+            cur.format(p.amount),
+            format!("{:.1}% of the total", p.amount as f64 / total.max(1) as f64 * 100.0),
+        ),
+        None => (center_label, center_value, center_note),
+    };
+    rsx! {
+        div { class: "donut",
+            svg {
+                view_box: "0 0 200 200",
+                role: "img",
+                "aria-label": "Spending by category",
+                onmouseleave: move |_| selected.set(None),
+                circle { class: "donut-track", cx: "100", cy: "100", r: "{R}" }
+                g { transform: "rotate(-90 100 100)",
+                    {slices.into_iter().map(|(i, offset, len)| {
+                        let p = &parts[i];
+                        let class = format!(
+                            "donut-slice {}{}",
+                            slot_class(p.slot),
+                            if picked.is_some_and(|s| s != i) { " dim" } else { "" }
+                        );
+                        let aria = format!(
+                            "{}: {}, {:.1}%",
+                            p.name,
+                            cur.format(p.amount),
+                            p.amount as f64 / total.max(1) as f64 * 100.0
+                        );
+                        rsx! {
+                            circle {
+                                key: "{i}",
+                                class: "{class}",
+                                cx: "100", cy: "100", r: "{R}",
+                                stroke_dasharray: "{len} {circumference - len}",
+                                stroke_dashoffset: "{-offset}",
+                                tabindex: "0",
+                                role: "button",
+                                "aria-label": "{aria}",
+                                onmouseenter: move |_| selected.set(Some(i)),
+                                onfocus: move |_| selected.set(Some(i)),
+                                onblur: move |_| selected.set(None),
+                                onclick: move |_| on_pick.call(i),
+                                onkeydown: move |e: KeyboardEvent| if e.key() == Key::Enter { on_pick.call(i) },
+                            }
+                        }
+                    })}
+                }
+            }
+            div { class: "donut-center", "aria-live": "polite",
+                span { class: "donut-label", "{label}" }
+                span { class: "donut-value", "{value}" }
+                if !note.is_empty() {
+                    span { class: "donut-note", "{note}" }
+                }
             }
         }
     }

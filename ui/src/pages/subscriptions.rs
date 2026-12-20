@@ -8,7 +8,7 @@ use finance_core::{PESO, Subscription, SubscriptionInput, YearMonth, cents_to_in
 use super::accounts::ordinal;
 use crate::components::charts::slot_class;
 use crate::components::icons::{Icon, Svg};
-use crate::components::widgets::Modal;
+use crate::components::widgets::{AddButton, Modal};
 use crate::store::{ConfirmAction, Page, use_store};
 use crate::subscription_message;
 
@@ -34,11 +34,7 @@ pub fn Subscriptions() -> Element {
         div { class: "page",
             header { class: "page-head",
                 h1 { class: "page-title", "Subscriptions" }
-                div { class: "head-actions",
-                    button { class: "btn primary", onclick: move |_| dialog.set(Some(None)),
-                        Svg { icon: Icon::Plus, size: 16 } "Add subscription"
-                    }
-                }
+                AddButton { label: "Add subscription", onclick: move |_| dialog.set(Some(None)) }
             }
             p { class: "page-lede",
                 "Runway adds each charge to your expenses on its billing day, on the card it's billed to. Charges still to come are set aside from your daily allowance."
@@ -216,7 +212,7 @@ fn SubscriptionDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
                 } else {
                     "Subscription added.".to_string()
                 };
-                store.notify(msg, None);
+                store.notify(msg);
             }
             Err(e) => error.set(Some(e.to_string())),
         }
@@ -384,7 +380,7 @@ fn SubscriptionDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
                                 } else {
                                     "Subscription paused. No new charges will be added.".to_string()
                                 };
-                                store.notify(msg, None);
+                                store.notify(msg);
                             },
                             if paused { "Resume" } else { "Pause" }
                         }

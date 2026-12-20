@@ -153,6 +153,7 @@ mod tests {
             account: Some(acct),
             goal: Some(goal),
             debit: None,
+            recipient: None,
         })
         .unwrap();
     }

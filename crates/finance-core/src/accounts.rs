@@ -43,6 +43,9 @@ pub struct CardStatus {
     pub monthly_interest: i64,
     /// Purchases on this card in the month being viewed.
     pub month_purchases: i64,
+    /// Installment portions not billed yet. They aren't owed now but still
+    /// use up the credit limit.
+    pub on_installment: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +61,16 @@ fn due_on_or_after(card: &CreditCard, date: NaiveDate) -> NaiveDate {
     let ym = YearMonth::of(date);
     let due = ym.day(card.due_day as u32);
     if due >= date { due } else { ym.next().day(card.due_day as u32) }
+}
+
+/// The due date of the first bill whose statement closes on or after `date`:
+/// the bill a purchase made on `date` lands on.
+pub fn first_bill_due(card: &CreditCard, date: NaiveDate) -> NaiveDate {
+    let mut due = due_on_or_after(card, date);
+    while statement_close(card, due) < date {
+        due = due_on_or_after(card, due + Duration::days(1));
+    }
+    due
 }
 
 fn due_before(card: &CreditCard, date: NaiveDate) -> NaiveDate {
@@ -171,13 +184,15 @@ pub fn card_status(data: &AppData, card: &CreditCard, today: NaiveDate, month: Y
         .filter(|t| t.kind == TxKind::Expense && t.account == Some(card.id) && month.contains(t.date))
         .map(|t| t.amount)
         .sum();
+    let on_installment: i64 = data.installments.iter().filter(|p| p.card == card.id).map(|p| p.left()).sum();
+    let used = balance + on_installment;
     CardStatus {
         card_id: card.id,
         name: card.name.clone(),
         limit: card.limit,
         balance,
-        available: (card.limit - balance).max(0),
-        utilization: if card.limit > 0 { balance as f64 / card.limit as f64 } else { 0.0 },
+        available: (card.limit - used).max(0),
+        utilization: if card.limit > 0 { used as f64 / card.limit as f64 } else { 0.0 },
         next_due,
         days_until_due: (next_due - today).num_days(),
         amount_due: amount_due(data, card, next_due).min(balance),
@@ -186,6 +201,7 @@ pub fn card_status(data: &AppData, card: &CreditCard, today: NaiveDate, month: Y
         overdue,
         monthly_interest: balance * card.apr_bps as i64 / 10_000 / 12,
         month_purchases,
+        on_installment,
     }
 }
 
@@ -431,6 +447,7 @@ mod tests {
             account: Some(card),
             goal: None,
             debit: None,
+            recipient: None,
         })
             .unwrap();
     }
@@ -755,6 +772,7 @@ mod tests {
                 account: Some(id),
                 goal: None,
                 debit: None,
+                recipient: None,
             })
             .unwrap();
         }

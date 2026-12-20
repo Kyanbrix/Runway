@@ -6,7 +6,7 @@ use finance_core::{PESO, Transaction, TxKind};
 
 use crate::components::charts::slot_class;
 use crate::components::icons::{Icon, Svg};
-use crate::components::widgets::MonthSwitcher;
+use crate::components::widgets::{AddButton, MonthSwitcher};
 use crate::store::{Editor, use_store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +21,6 @@ enum KindFilter {
 pub fn Transactions() -> Element {
     let store = use_store();
     let mut editor = store.editor;
-    let mut category_filter = store.category_filter;
     let mut account_filter = store.account_filter;
     let mut kind_filter = use_signal(|| KindFilter::All);
     let mut query = use_signal(String::new);
@@ -44,9 +43,6 @@ pub fn Transactions() -> Element {
             KindFilter::Transfers => t.kind.is_transfer(),
         })
         .filter(|t| {
-            category_filter().is_none_or(|c| t.kind == TxKind::Expense && t.category_id == c)
-        })
-        .filter(|t| {
             account_filter().is_none_or(|a| t.account == Some(a) || t.debit == Some(a))
         })
         .filter(|t| {
@@ -57,6 +53,7 @@ pub fn Transactions() -> Element {
                     .is_some_and(|c| t.kind == TxKind::Expense && c.name.to_lowercase().contains(&q))
                 || t.account.and_then(|a| account_name(&data, a)).is_some_and(|n| n.to_lowercase().contains(&q))
                 || t.debit.and_then(|a| data.debit_account(a)).is_some_and(|a| a.name.to_lowercase().contains(&q))
+                || t.recipient.as_ref().is_some_and(|r| r.to_lowercase().contains(&q))
         })
         .cloned()
         .collect();
@@ -76,9 +73,7 @@ pub fn Transactions() -> Element {
         .filter(|t| t.kind == TxKind::Income)
         .map(|t| t.amount)
         .sum();
-    let categories = data.categories.clone();
-    let filtered =
-        category_filter().is_some() || account_filter().is_some() || kind_filter() != KindFilter::All || !q.is_empty();
+    let filtered = account_filter().is_some() || kind_filter() != KindFilter::All || !q.is_empty();
     let count = rows.len();
     let count_label = if count == 1 {
         "1 entry".to_string()
@@ -91,14 +86,7 @@ pub fn Transactions() -> Element {
         div { class: "page",
             header { class: "page-head",
                 MonthSwitcher {}
-                div { class: "head-actions",
-                    button { class: "btn ghost", onclick: move |_| editor.set(Some(Editor::New(TxKind::Income))),
-                        Svg { icon: Icon::Plus, size: 16 } "Add income"
-                    }
-                    button { class: "btn primary", onclick: move |_| editor.set(Some(Editor::New(TxKind::Expense))),
-                        Svg { icon: Icon::Plus, size: 16 } "Add expense"
-                    }
-                }
+                AddButton { label: "Add transaction", onclick: move |_| editor.set(Some(Editor::New(TxKind::Expense))) }
             }
             h1 { class: "page-title", "Transactions" }
 
@@ -107,7 +95,7 @@ pub fn Transactions() -> Element {
                     Svg { icon: Icon::Search, size: 16 }
                     input {
                         r#type: "search",
-                        placeholder: "Search notes, categories or cards",
+                        placeholder: "Search names, notes or cards",
                         "aria-label": "Search transactions",
                         value: "{query}",
                         oninput: move |e| query.set(e.value()),
@@ -125,13 +113,6 @@ pub fn Transactions() -> Element {
                         }
                     })}
                 }
-                select {
-                    "aria-label": "Category",
-                    value: category_filter().map(|c| c.to_string()).unwrap_or_default(),
-                    onchange: move |e| category_filter.set(e.value().parse().ok()),
-                    option { value: "", "All categories" }
-                    {categories.iter().map(|c| rsx! { option { key: "{c.id}", value: "{c.id}", "{c.name}" } })}
-                }
                 if let Some(name) = filter_name {
                     button {
                         class: "chip on filter-chip",
@@ -146,7 +127,6 @@ pub fn Transactions() -> Element {
                         class: "btn link",
                         onclick: move |_| {
                             account_filter.set(None);
-                            category_filter.set(None);
                             kind_filter.set(KindFilter::All);
                             query.set(String::new());
                         },
@@ -212,12 +192,22 @@ pub fn TxRow(tx: Transaction, #[props(default)] show_date: bool) -> Element {
         TxKind::CardPayment => (format!("Paid {}", account.clone().unwrap_or_default()), None),
         TxKind::SavingsDeposit => (format!("To {}", account.clone().unwrap_or_default()), None),
         TxKind::SavingsWithdrawal => (format!("From {}", account.clone().unwrap_or_default()), None),
+        // A move goes into a bank account or e-wallet (`account`), or cash.
+        TxKind::Move => {
+            let to = tx.account.and_then(|a| data.debit_account(a)).map(|a| a.name.clone());
+            (format!("Moved to {}", to.unwrap_or_else(|| "cash".into())), None)
+        }
     };
     drop(data);
     let income = tx.kind == TxKind::Income;
     let transfer = tx.kind.is_transfer();
+    // Spending is money gone: shown as −₱200.00 in red. Income is +, and
+    // transfers (card payments, savings) stay neutral since they aren't spending.
+    let spent = tx.kind == TxKind::Expense;
     let amount = if income {
         format!("+{}", cur.format(tx.amount))
+    } else if spent {
+        format!("−{}", cur.format(tx.amount))
     } else {
         cur.format(tx.amount)
     };
@@ -228,14 +218,16 @@ pub fn TxRow(tx: Transaction, #[props(default)] show_date: bool) -> Element {
     } else {
         format!("swatch {}", slot_class(slot))
     };
-    let title = if !tx.note.is_empty() {
-        tx.note.clone()
-    } else if transfer {
-        tx.kind.label().to_string()
-    } else {
-        name.clone()
+    let (title, mut meta) = match &tx.recipient {
+        // A send: who it went to first, then what it was for.
+        Some(to) if !tx.note.is_empty() => (format!("Sent to {to}"), format!("{}, {name}", tx.note)),
+        Some(to) => (format!("Sent to {to}"), name.clone()),
+        None if tx.kind == TxKind::Move && !tx.note.is_empty() => (name.clone(), tx.note.clone()),
+        None if tx.kind == TxKind::Move => (name.clone(), String::new()),
+        None if !tx.note.is_empty() => (tx.note.clone(), name.clone()),
+        None if transfer => (tx.kind.label().to_string(), name.clone()),
+        None => (name.clone(), name.clone()),
     };
-    let mut meta = name.clone();
     if tx.subscription.is_some() {
         meta = format!("{meta}, subscription");
     }
@@ -244,7 +236,10 @@ pub fn TxRow(tx: Transaction, #[props(default)] show_date: bool) -> Element {
     {
         meta = format!("{meta}, on {card}");
     }
-    if let Some(debit) = &debit {
+    if tx.kind == TxKind::Move {
+        let from = debit.clone().unwrap_or_else(|| "cash".into());
+        meta = if meta.is_empty() { format!("from {from}") } else { format!("from {from}, {meta}") };
+    } else if let Some(debit) = &debit {
         meta = match tx.kind {
             TxKind::Income | TxKind::SavingsWithdrawal => format!("{meta}, into {debit}"),
             _ => format!("{meta}, from {debit}"),
@@ -261,7 +256,7 @@ pub fn TxRow(tx: Transaction, #[props(default)] show_date: bool) -> Element {
     } else if transfer {
         "tx-amount transfer"
     } else {
-        "tx-amount"
+        "tx-amount spent"
     };
     let id = tx.id;
     rsx! {
@@ -282,8 +277,10 @@ pub fn TxRow(tx: Transaction, #[props(default)] show_date: bool) -> Element {
     }
 }
 
+/// The name of a card, savings account, bank account or e-wallet.
 fn account_name(data: &finance_core::AppData, id: u64) -> Option<String> {
     data.card(id)
         .map(|c| c.name.clone())
         .or_else(|| data.savings_account(id).map(|a| a.name.clone()))
+        .or_else(|| data.debit_account(id).map(|a| a.name.clone()))
 }
