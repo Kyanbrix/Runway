@@ -110,7 +110,7 @@ mod tests {
     }
 
     fn debit(data: &mut AppData, name: &str) -> u64 {
-        data.add_debit(DebitInput { name: name.into(), paydays: vec![] }, 1_000_000, d(1)).unwrap()
+        data.add_debit(DebitInput { name: name.into(), paydays: vec![], kind: crate::debit::AccountKind::Bank }, 1_000_000, d(1)).unwrap()
     }
 
     fn tx(data: &mut AppData, kind: TxKind, day: u32, account: Option<u64>, debit: Option<u64>) -> u64 {
@@ -124,6 +124,7 @@ mod tests {
             account,
             goal: None,
             debit,
+            recipient: None,
         })
         .unwrap()
     }

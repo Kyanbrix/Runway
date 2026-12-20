@@ -217,6 +217,10 @@ impl AppData {
                 goal: None,
                 subscription: Some(id),
                 debit,
+                recipient: None,
+                fee_of: None,
+                installment: None,
+                installment_part: None,
             });
             if let Some(s) = self.subscriptions.iter_mut().find(|s| s.id == id) {
                 s.last_charged = Some(YearMonth::of(date));
@@ -426,6 +430,7 @@ mod tests {
                 account: None,
                 goal: None,
                 debit: None,
+                recipient: None,
             },
         )
         .unwrap();

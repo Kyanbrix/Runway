@@ -1,169 +1,211 @@
-//! Budget suggestions built on the 50/30/20 guideline: half of take-home pay for
-//! needs, the savings goal set aside first, and the rest for wants.
+//! The user's own plan for a month's income: what their category limits set
+//! aside for needs and wants, what their savings goal keeps, and what is still
+//! left to assign. No fixed ratio is imposed; every share comes from their
+//! own numbers.
 
-use crate::model::{AppData, CategoryKind, TxKind};
-use crate::month::YearMonth;
+use crate::analysis::MonthSummary;
+use crate::model::CategoryKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Split {
+pub struct IncomePlan {
+    /// Total income for the month: salary plus income recorded that month.
+    pub income: i64,
+    /// Sum of the monthly limits on need categories.
     pub needs: i64,
+    /// Sum of the monthly limits on want categories.
     pub wants: i64,
+    /// What the savings goal keeps from `income`.
     pub savings: i64,
 }
 
-/// Needs get 50%; savings get the user's goal; wants get what's left (never below zero,
-/// with needs trimmed if a very high goal leaves no room).
-pub fn split_income(income: i64, savings_goal_pct: u8) -> Split {
-    let goal = savings_goal_pct.min(90) as i64;
-    let needs_pct = 50.min(100 - goal);
-    let wants_pct = 100 - goal - needs_pct;
-    Split {
-        needs: income * needs_pct / 100,
-        wants: income * wants_pct / 100,
-        savings: income * goal / 100,
+impl IncomePlan {
+    pub fn new(income: i64, needs: i64, wants: i64, savings_goal_pct: u8) -> Self {
+        let income = income.max(0);
+        Self {
+            income,
+            needs: needs.max(0),
+            wants: wants.max(0),
+            savings: income * savings_goal_pct.min(100) as i64 / 100,
+        }
     }
-}
 
-/// Starting weights for the default categories, used when there's no history yet.
-fn default_weight(name: &str) -> i64 {
-    match name.to_ascii_lowercase().as_str() {
-        "housing" => 50,
-        "groceries" => 22,
-        "transport" => 12,
-        "bills & utilities" => 10,
-        "health" => 6,
-        "eating out" => 35,
-        "shopping" => 30,
-        "fun & hobbies" => 25,
-        "other" => 10,
-        _ => 10,
-    }
-}
-
-/// Suggests a monthly limit for every category.
-///
-/// Within each group (needs / wants) the group's share of income is divided in
-/// proportion to what was actually spent over the last three full months, blended
-/// 50/50 with sensible defaults so a quiet month doesn't zero a category out.
-/// Results are rounded down to whole units.
-pub fn suggest_budgets(data: &AppData, current: YearMonth) -> Vec<(u64, i64)> {
-    let split = split_income(data.settings.salary, data.settings.savings_goal_pct);
-    let history: Vec<YearMonth> = current.prev().trailing(3);
-
-    let spent_in = |cat: u64| -> i64 {
-        data.transactions
-            .iter()
-            .filter(|t| {
-                t.kind == TxKind::Expense
-                    && t.category_id == cat
-                    && history.iter().any(|m| m.contains(t.date))
-            })
-            .map(|t| t.amount)
-            .sum()
-    };
-
-    let mut out = Vec::with_capacity(data.categories.len());
-    for kind in [CategoryKind::Need, CategoryKind::Want] {
-        let pool = if kind == CategoryKind::Need {
-            split.needs
-        } else {
-            split.wants
+    /// The plan for the month in `summary`, from its category limits.
+    pub fn of(summary: &MonthSummary) -> Self {
+        let limits = |kind: CategoryKind| -> i64 {
+            summary
+                .by_category
+                .iter()
+                .filter(|c| c.kind == kind)
+                .map(|c| c.budget)
+                .sum()
         };
-        let cats: Vec<_> = data.categories.iter().filter(|c| c.kind == kind).collect();
-        if cats.is_empty() {
-            continue;
-        }
-        let defaults: Vec<i64> = cats.iter().map(|c| default_weight(&c.name)).collect();
-        let default_total: i64 = defaults.iter().sum::<i64>().max(1);
-        let spent: Vec<i64> = cats.iter().map(|c| spent_in(c.id)).collect();
-        let spent_total: i64 = spent.iter().sum();
-
-        for (i, c) in cats.iter().enumerate() {
-            let default_share = defaults[i] as f64 / default_total as f64;
-            let share = if spent_total > 0 {
-                0.5 * default_share + 0.5 * (spent[i] as f64 / spent_total as f64)
-            } else {
-                default_share
-            };
-            let amount = (pool as f64 * share) as i64;
-            out.push((c.id, amount / 100 * 100));
-        }
+        Self::new(
+            summary.income(),
+            limits(CategoryKind::Need),
+            limits(CategoryKind::Want),
+            summary.savings_goal_pct,
+        )
     }
-    out
+
+    /// Whether any category has a limit yet.
+    pub fn has_limits(&self) -> bool {
+        self.needs + self.wants > 0
+    }
+
+    /// Needs, wants and savings together.
+    pub fn planned(&self) -> i64 {
+        self.needs + self.wants + self.savings
+    }
+
+    /// Income not yet given to a limit or the savings goal. Negative when the
+    /// plan promises more than the month brings in.
+    pub fn unassigned(&self) -> i64 {
+        self.income - self.planned()
+    }
+
+    pub fn over_planned(&self) -> bool {
+        self.unassigned() < 0
+    }
+
+    /// Whole-number percentages of income for needs, wants, savings and the
+    /// unassigned rest, in that order. When the plan fits inside income they
+    /// add up to exactly 100 (largest remainder); when it doesn't, each is
+    /// rounded on its own and the unassigned share is 0.
+    pub fn shares(&self) -> [u32; 4] {
+        if self.income <= 0 {
+            return [0; 4];
+        }
+        let parts = [self.needs, self.wants, self.savings, self.unassigned().max(0)];
+        let exact: Vec<f64> = parts
+            .iter()
+            .map(|p| *p as f64 * 100.0 / self.income as f64)
+            .collect();
+        if self.over_planned() {
+            return [
+                exact[0].round() as u32,
+                exact[1].round() as u32,
+                exact[2].round() as u32,
+                0,
+            ];
+        }
+        let mut out = [0u32; 4];
+        for (o, e) in out.iter_mut().zip(&exact) {
+            *o = e.floor() as u32;
+        }
+        let mut short = 100u32.saturating_sub(out.iter().sum());
+        let mut order: Vec<usize> = (0..4).collect();
+        order.sort_by(|a, b| {
+            let ra = exact[*a] - exact[*a].floor();
+            let rb = exact[*b] - exact[*b].floor();
+            rb.total_cmp(&ra)
+        });
+        for i in order {
+            if short == 0 {
+                break;
+            }
+            if exact[i] > exact[i].floor() {
+                out[i] += 1;
+                short -= 1;
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{AppData, TxInput, TxKind};
+    use crate::month::YearMonth;
+    use chrono::NaiveDate;
 
     #[test]
-    fn classic_split() {
-        assert_eq!(
-            split_income(1_000_000, 20),
-            Split {
-                needs: 500_000,
-                wants: 300_000,
-                savings: 200_000
-            }
-        );
-        assert_eq!(
-            split_income(1_000_000, 60),
-            Split {
-                needs: 400_000,
-                wants: 0,
-                savings: 600_000
-            }
-        );
-        assert_eq!(
-            split_income(1_000_000, 0),
-            Split {
-                needs: 500_000,
-                wants: 500_000,
-                savings: 0
-            }
-        );
+    fn no_limits_leaves_everything_but_savings_unassigned() {
+        let plan = IncomePlan::new(3_000_000, 0, 0, 20);
+        assert!(!plan.has_limits());
+        assert_eq!(plan.savings, 600_000);
+        assert_eq!(plan.unassigned(), 2_400_000);
+        assert_eq!(plan.shares(), [0, 0, 20, 80]);
     }
 
     #[test]
-    fn suggestions_fit_inside_the_split() {
-        let mut data = AppData::default();
-        data.settings.salary = 3_000_000;
-        let suggestions = suggest_budgets(&data, YearMonth::new(2026, 12));
-        assert_eq!(suggestions.len(), data.categories.len());
-        let split = split_income(3_000_000, 20);
-        let needs: i64 = suggestions
-            .iter()
-            .filter(|(id, _)| data.category(*id).unwrap().kind == CategoryKind::Need)
-            .map(|(_, a)| a)
-            .sum();
-        assert!(needs <= split.needs && needs > split.needs * 98 / 100);
-        let total: i64 = suggestions.iter().map(|(_, a)| a).sum();
-        assert!(total <= split.needs + split.wants);
-        assert!(suggestions.iter().all(|(_, a)| a % 100 == 0));
+    fn limits_under_income() {
+        let plan = IncomePlan::new(4_500_000, 1_900_000, 1_400_000, 20);
+        assert!(plan.has_limits());
+        assert!(!plan.over_planned());
+        assert_eq!(plan.planned(), 4_200_000);
+        assert_eq!(plan.unassigned(), 300_000);
+        let shares = plan.shares();
+        assert_eq!(shares.iter().sum::<u32>(), 100);
+        assert_eq!(shares, [42, 31, 20, 7]);
     }
 
     #[test]
-    fn history_shifts_shares() {
-        use crate::model::TxInput;
-        use chrono::NaiveDate;
+    fn shares_always_add_to_100_when_the_plan_fits() {
+        // Thirds don't divide evenly; the remainder goes to the largest fractions.
+        let plan = IncomePlan::new(300_000, 100_000, 100_000, 0);
+        assert_eq!(plan.shares().iter().sum::<u32>(), 100);
+        let plan = IncomePlan::new(1_000_000, 333_300, 333_300, 33);
+        assert_eq!(plan.shares().iter().sum::<u32>(), 100);
+    }
+
+    #[test]
+    fn over_planned() {
+        let plan = IncomePlan::new(3_000_000, 2_000_000, 1_000_000, 20);
+        assert!(plan.over_planned());
+        assert_eq!(plan.unassigned(), -600_000);
+        assert_eq!(plan.shares(), [67, 33, 20, 0]);
+    }
+
+    #[test]
+    fn zero_income() {
+        let plan = IncomePlan::new(0, 500_000, 200_000, 20);
+        assert_eq!(plan.savings, 0);
+        assert_eq!(plan.shares(), [0; 4]);
+        assert!(plan.over_planned());
+    }
+
+    #[test]
+    fn high_savings_goal() {
+        let plan = IncomePlan::new(2_000_000, 600_000, 200_000, 60);
+        assert_eq!(plan.savings, 1_200_000);
+        assert_eq!(plan.unassigned(), 0);
+        assert_eq!(plan.shares(), [30, 10, 60, 0]);
+        let plan = IncomePlan::new(2_000_000, 600_000, 200_000, 90);
+        assert!(plan.over_planned());
+    }
+
+    #[test]
+    fn plan_from_a_month_counts_extra_income_and_limits_by_kind() {
         let mut data = AppData::default();
         data.settings.salary = 3_000_000;
-        let base = suggest_budgets(&data, YearMonth::new(2026, 12));
-        // Lots of shopping last month, nothing else in wants.
+        data.settings.savings_goal_pct = 10;
+        for c in data.categories.iter_mut() {
+            c.budget = match c.kind {
+                CategoryKind::Need => 100_000,
+                CategoryKind::Want => 50_000,
+            };
+        }
+        let needs = data.categories.iter().filter(|c| c.kind == CategoryKind::Need).count() as i64;
+        let wants = data.categories.len() as i64 - needs;
         data.add_transaction(TxInput {
-            kind: TxKind::Expense,
-            amount: 50_000,
-            category_id: 6,
-            date: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
+            kind: TxKind::Income,
+            amount: 1_000_000,
+            category_id: crate::model::OTHER_CATEGORY_ID,
+            date: NaiveDate::from_ymd_opt(2026, 12, 5).unwrap(),
             note: String::new(),
-        account: None,
-        goal: None,
-        debit: None,
+            account: None,
+            goal: None,
+            debit: None,
+            recipient: None,
         })
         .unwrap();
-        let shifted = suggest_budgets(&data, YearMonth::new(2026, 12));
-        let get = |v: &[(u64, i64)], id| v.iter().find(|(c, _)| *c == id).unwrap().1;
-        assert!(get(&shifted, 6) > get(&base, 6));
-        assert!(get(&shifted, 5) < get(&base, 5));
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let s = MonthSummary::compute(&data, YearMonth::of(today), today);
+        let plan = IncomePlan::of(&s);
+        assert_eq!(plan.income, 4_000_000);
+        assert_eq!(plan.needs, needs * 100_000);
+        assert_eq!(plan.wants, wants * 50_000);
+        assert_eq!(plan.savings, 400_000);
     }
 }

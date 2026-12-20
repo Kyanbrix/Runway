@@ -17,8 +17,10 @@ import org.json.JSONObject
 /** Back closes an open dialog first, then returns to Overview, then leaves the app. */
 private const val BACK_JS = """
 (function () {
-  var close = document.querySelector('.dialog .dialog-head .icon-btn');
-  if (close) { close.click(); return true; }
+  // The last dialog in the page is the one on top (e.g. a purchase opened
+  // from a list in another dialog), so close that one first.
+  var closes = document.querySelectorAll('.dialog .dialog-head .icon-btn');
+  if (closes.length) { closes[closes.length - 1].click(); return true; }
   var nav = document.querySelectorAll('.nav-item');
   if (nav.length && nav[0].getAttribute('aria-current') !== 'page') { nav[0].click(); return true; }
   return false;

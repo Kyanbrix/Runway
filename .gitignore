@@ -6,3 +6,7 @@
 /supabase/.temp
 /supabase/.branches
 /.superpowers
+
+.mcp.json
+.claude
+docs

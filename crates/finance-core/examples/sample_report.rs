@@ -19,6 +19,16 @@ fn main() {
         );
     }
     let s = MonthSummary::compute(&data, YearMonth::of(today), today);
+    let plan = IncomePlan::of(&s);
+    let [n, w, sv, u] = plan.shares();
+    println!(
+        "plan: income {} needs {} ({n}%) wants {} ({w}%) savings {} ({sv}%) left {} ({u}%)",
+        plan.income / 100,
+        plan.needs / 100,
+        plan.wants / 100,
+        plan.savings / 100,
+        plan.unassigned() / 100
+    );
     let p = MonthSummary::compute(&data, YearMonth::of(today).prev(), today);
     for a in debit_statuses(&data, today, YearMonth::of(today)) {
         println!("{}: balance {} in {} out {} next payday {:?}", a.name, a.balance / 100, a.month_in / 100, a.month_out / 100, a.next_payday);

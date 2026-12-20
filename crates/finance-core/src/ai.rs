@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::accounts::{card_statuses, savings_statuses};
 use crate::analysis::{MonthSummary, Pace, month_totals};
+use crate::budget::IncomePlan;
 use crate::debit::debit_statuses;
 use crate::goals::{GoalState, goal_statuses};
 use crate::insights::generate as generate_insights;
@@ -72,7 +73,7 @@ Rules:
 - Ground every answer in the snapshot. Never invent transactions, balances, merchants, interest rates or dates. If the snapshot doesn't answer the question, say so plainly and say what they could log or set in Runway to answer it.
 - Be specific: name the category, card, debit card or goal, and give peso amounts and dates. Round to whole pesos and write them like ₱1,250.
 - When advising, put avoiding card interest and late fees first, then staying within this month's spending plan, then savings and goals.
-- Paying a credit card from a debit card is a transfer, not spending. Card purchases already counted as spending when they were made. The daily allowance already sets aside subscriptions still to come.
+- Paying a credit card from a debit card is a transfer, not spending. Card purchases already counted as spending when they were made. Installment plans bill one portion per month on the card; only that portion counts as spending each month, and the unbilled rest reduces available credit. The daily allowance already sets aside subscriptions and installment portions still to come.
 - Be friendly, warm and concise: usually two to five short sentences or a short list. Answer the question first, then give the reason in numbers.
 - Plain text only. Use short paragraphs, and lines starting with \"- \" for lists. No headings, bold, tables, links, code or emojis.
 - You can't change anything in the app. Point them to the screen that does it: Transactions, Budgets, Subscriptions, Cards & savings, Goals or Settings.
@@ -204,6 +205,7 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
                 "overdue": c.overdue.map(|(d, left)| json!({ "was_due": d, "unpaid": pesos(left) })),
                 "yearly_interest_pct": data.cards.iter().find(|x| x.id == c.card_id).map(|x| x.apr_bps as f64 / 100.0),
                 "bought_this_month": pesos(c.month_purchases),
+                "on_installment": pesos(c.on_installment),
             })
         })
         .collect();
@@ -244,6 +246,21 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
         .map(|s| json!({ "name": s.name, "monthly": pesos(s.amount), "billing_day": s.billing_day }))
         .collect();
 
+    let installments: Vec<Value> = data
+        .installments
+        .iter()
+        .filter(|p| !p.done())
+        .map(|p| {
+            json!({
+                "name": p.name,
+                "card": data.card(p.card).map(|c| c.name.as_str()),
+                "monthly": pesos(p.portion(p.billed + 1)),
+                "portions_left": p.months - p.billed,
+                "left": pesos(p.left()),
+            })
+        })
+        .collect();
+
     let history: Vec<Value> = month_totals(data, &month.prev().trailing(3))
         .into_iter()
         .map(|t| json!({ "month": t.month.label(), "income": pesos(t.income), "spent": pesos(t.spent) }))
@@ -256,12 +273,13 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
         "monthly_take_home_pay": pesos(summary.salary),
         "extra_income_this_month": pesos(summary.extra_income),
         "savings_goal_pct": summary.savings_goal_pct,
+        "income_plan": income_plan(&summary),
         "spending_plan": pesos(summary.spendable()),
         "spent_this_month": pesos(summary.spent),
         "left_in_plan": pesos(summary.remaining()),
         "on_credit_cards_this_month": pesos(summary.card_spent),
         "fixed_payments_this_month": pesos(summary.large_spent()),
-        "subscriptions_still_to_come": pesos(summary.upcoming_total()),
+        "fixed_charges_still_to_come": pesos(summary.upcoming_total()),
         "daily_allowance_from_now": pesos(summary.daily_allowance()),
         "projected_month_spend": pesos(summary.projected_spend()),
         "pace": pace_name(summary.pace()),
@@ -275,8 +293,29 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
         "savings_total": pesos(savings_statuses(data, month).iter().map(|a| a.balance).sum()),
         "goals": goals,
         "subscriptions": subscriptions,
+        "installments": installments,
         "previous_months": history,
         "rule_alerts": rule_alerts,
+    })
+}
+
+/// How the user's own limits divide this month's income: no fixed ratio, just
+/// their needs and wants limits and savings goal, with what's spent so far.
+fn income_plan(summary: &MonthSummary) -> Value {
+    let plan = IncomePlan::of(summary);
+    let [needs_pct, wants_pct, savings_pct, unassigned_pct] = plan.shares();
+    json!({
+        "income_this_month": pesos(plan.income),
+        "needs_limits": pesos(plan.needs),
+        "needs_pct_of_income": needs_pct,
+        "needs_spent": pesos(summary.needs),
+        "wants_limits": pesos(plan.wants),
+        "wants_pct_of_income": wants_pct,
+        "wants_spent": pesos(summary.wants),
+        "savings_goal": pesos(plan.savings),
+        "savings_pct_of_income": savings_pct,
+        "left_to_assign": pesos(plan.unassigned()),
+        "left_to_assign_pct": unassigned_pct,
     })
 }
 
@@ -394,6 +433,21 @@ mod tests {
             .iter()
             .map(|m| (m["role"].as_str().unwrap().to_string(), m["content"].as_str().unwrap().to_string()))
             .collect()
+    }
+
+    #[test]
+    fn snapshot_has_installments() {
+        let data = sample_data(today());
+        let snap = snapshot(&data, today());
+        let plan = &snap["installments"][0];
+        assert_eq!(plan["name"], "Phone");
+        assert_eq!(plan["card"], "Visa Platinum");
+        assert_eq!(plan["monthly"], 2_999);
+        assert!(plan["portions_left"].as_u64().unwrap() > 0);
+        assert!(plan["left"].as_i64().unwrap() > 0);
+        let visa = snap["credit_cards"].as_array().unwrap().iter().find(|c| c["name"] == "Visa Platinum").unwrap();
+        assert_eq!(visa["on_installment"], plan["left"]);
+        assert!(snap.get("fixed_charges_still_to_come").is_some());
     }
 
     #[test]
@@ -531,6 +585,7 @@ mod tests {
             account,
             goal: None,
             debit: None,
+            recipient: None,
         })
         .unwrap();
     }

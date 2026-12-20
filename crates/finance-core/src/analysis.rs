@@ -71,11 +71,12 @@ pub struct MonthSummary {
     pub taken_from_savings: i64,
     /// Paid off credit cards this month (not spending).
     pub card_payments: i64,
-    /// Fixed payments per day: large one-offs (rent, tuition…) and subscription
-    /// charges. They're counted on the day they're paid instead of being spread
+    /// Fixed payments per day: large one-offs (rent, tuition…), subscription
+    /// charges and installment portions. They're counted on the day they're paid instead of being spread
     /// across the month, and left out of day-to-day spending.
     pub large_daily: Vec<i64>,
-    /// Subscription charges still to come this month, per day. The plan sets
+    /// Subscription charges and installment portions still to come this
+    /// month, per day. The plan sets
     /// them aside before they arrive.
     pub upcoming_daily: Vec<i64>,
 }
@@ -94,6 +95,9 @@ impl MonthSummary {
         let mut large_daily = vec![0i64; month.days() as usize];
         let mut upcoming_daily = vec![0i64; month.days() as usize];
         for c in data.upcoming_charges(month, today) {
+            upcoming_daily[(c.date.day() - 1) as usize] += c.amount;
+        }
+        for c in data.upcoming_portions(month, today) {
             upcoming_daily[(c.date.day() - 1) as usize] += c.amount;
         }
         let salary = data.settings.salary;
@@ -128,6 +132,8 @@ impl MonthSummary {
                 TxKind::CardPayment => card_payments += tx.amount,
                 TxKind::SavingsDeposit => moved_to_savings += tx.amount,
                 TxKind::SavingsWithdrawal => taken_from_savings += tx.amount,
+                // Money moving between your own places isn't spending or income.
+                TxKind::Move => {}
                 TxKind::Expense => {
                     spent += tx.amount;
                     expense_count += 1;
@@ -135,7 +141,7 @@ impl MonthSummary {
                         card_spent += tx.amount;
                     }
                     daily[(tx.date.day() - 1) as usize] += tx.amount;
-                    if tx.subscription.is_some() || is_large(tx.amount, plan) {
+                    if tx.subscription.is_some() || tx.installment.is_some() || is_large(tx.amount, plan) {
                         large_daily[(tx.date.day() - 1) as usize] += tx.amount;
                     }
                     if let Some(c) = by_category
@@ -246,7 +252,7 @@ impl MonthSummary {
         }
     }
 
-    /// Subscription charges still to come this month.
+    /// Subscription charges and installment portions still to come this month.
     pub fn upcoming_total(&self) -> i64 {
         self.upcoming_daily.iter().sum()
     }
@@ -459,6 +465,7 @@ mod tests {
                 account: None,
                 goal: None,
                 debit: None,
+                recipient: None,
             })
             .unwrap();
         }

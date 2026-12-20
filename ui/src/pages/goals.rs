@@ -11,7 +11,7 @@ use finance_core::{
 
 use super::accounts::format_date;
 use crate::components::icons::{Icon, Svg};
-use crate::components::widgets::Modal;
+use crate::components::widgets::{AddButton, Modal};
 use crate::store::{ConfirmAction, Editor, Page, use_store};
 
 #[component]
@@ -35,11 +35,7 @@ pub fn Goals() -> Element {
         div { class: "page",
             header { class: "page-head",
                 h1 { class: "page-title", "Goals" }
-                div { class: "head-actions",
-                    button { class: "btn primary", onclick: move |_| dialog.set(Some(None)),
-                        Svg { icon: Icon::Plus, size: 16 } "New goal"
-                    }
-                }
+                AddButton { label: "New goal", onclick: move |_| dialog.set(Some(None)) }
             }
 
             if active.is_empty() && done.is_empty() {
@@ -261,7 +257,7 @@ fn GoalDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
         match result {
             Ok(()) => {
                 on_close.call(());
-                store.notify(if id.is_some() { "Goal updated." } else { "Goal created." }, None);
+                store.notify(if id.is_some() { "Goal updated." } else { "Goal created." });
             }
             Err(e) => error.set(Some(e.to_string())),
         }

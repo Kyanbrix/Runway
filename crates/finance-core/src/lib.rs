@@ -5,17 +5,22 @@
 pub mod accounts;
 pub mod ai;
 pub mod wallet;
+pub mod year;
 pub mod analysis;
 pub mod auth;
 pub mod budget;
 pub mod debit;
+pub mod fx;
 pub mod goals;
 pub mod insights;
+pub mod installments;
 pub mod model;
 pub mod money;
+pub mod moves;
 pub mod month;
 pub mod persist;
 pub mod sample;
+pub mod send;
 pub mod subscriptions;
 pub mod sync;
 
@@ -24,15 +29,20 @@ pub use accounts::{
     card_statuses, savings_statuses,
 };
 pub use analysis::{CategorySpend, MonthSummary, MonthTiming, MonthTotal, Pace, month_totals};
+pub use installments::{Installment, InstallmentInput, InstallmentPart, UpcomingPortion};
 pub use subscriptions::{Subscription, SubscriptionInput, UpcomingCharge};
 pub use ai::{ChatMessage, ChatRole};
 pub use debit::{DebitAccount, DebitInput, DebitStatus, debit_statuses};
 pub use goals::{GoalState, GoalStatus, goal_statuses, monthly_need};
-pub use budget::{Split, split_income, suggest_budgets};
+pub use budget::IncomePlan;
 pub use insights::{
     Insight, InsightAction, Severity, generate as generate_insights, pace_sentence,
 };
 pub use model::*;
+pub use moves::MoveInput;
+pub use debit::AccountKind;
 pub use money::{AmountError, Currency, PESO, cents_to_input, parse_amount};
 pub use month::YearMonth;
 pub use sample::sample_data;
+pub use send::{recent_recipients, send_category};
+pub use year::{YearCategory, YearSpend, first_year, year_purchases, year_spending};

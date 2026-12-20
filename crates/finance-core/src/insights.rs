@@ -7,7 +7,7 @@ use crate::accounts::{HEALTHY_UTILIZATION, card_statuses};
 use crate::debit::debit_balance_on;
 use crate::analysis::{MonthSummary, MonthTiming, Pace};
 use crate::goals::{GoalState, goal_statuses, monthly_need};
-use crate::budget::split_income;
+use crate::budget::IncomePlan;
 use crate::model::{AppData, TxKind};
 use crate::money::{Currency, PESO};
 
@@ -35,7 +35,6 @@ impl Severity {
 pub enum InsightAction {
     OpenSettings,
     AddExpense,
-    SuggestBudgets,
     ShowCategory(u64),
     /// Open the payment form for this card.
     RecordPayment(u64),
@@ -202,30 +201,31 @@ pub fn generate(
         }
     }
 
-    // 4. The 50/30/20 balance.
+    // 4. Needs and wants against the user's own plan: the limits they set on
+    // each kind of category. Groups without any limit have nothing to compare.
     if income > 0 {
-        let split = split_income(income, summary.savings_goal_pct);
-        let wants_share = summary.wants as f64 / income as f64;
-        let target_share = split.wants as f64 / income as f64;
-        if summary.wants > split.wants {
+        let plan = IncomePlan::of(summary);
+        if plan.wants > 0 && summary.wants > plan.wants {
             out.push(Insight::new(
                 Severity::Warning,
-                format!("Wants are {} of your income", pct(wants_share)),
+                format!("Wants are {} over your plan", money(summary.wants - plan.wants)),
                 format!(
-                    "With a {}% savings goal, wants should stay near {} ({}). Trimming back frees {} this month.",
-                    summary.savings_goal_pct,
-                    pct(target_share),
-                    money(split.wants),
-                    money(summary.wants - split.wants),
+                    "You've spent {} on wants against the {} your limits allow ({} of income). Holding off on wants until next month protects your savings goal.",
+                    money(summary.wants),
+                    money(plan.wants),
+                    pct(plan.wants as f64 / income as f64),
                 ),
             ));
         }
-        let needs_share = summary.needs as f64 / income as f64;
-        if summary.needs > split.needs {
+        if plan.needs > 0 && summary.needs > plan.needs {
             out.push(Insight::new(
                 Severity::Tip,
-                format!("Essentials take {} of your income", pct(needs_share)),
-                "Fixed costs are where the biggest savings hide: compare your phone, internet and insurance plans, and cancel subscriptions you haven't used this month.",
+                format!("Essentials are {} over your plan", money(summary.needs - plan.needs)),
+                format!(
+                    "Needs have cost {} against the {} you planned. Fixed costs are where the biggest savings hide: compare your phone, internet and insurance plans, and cancel subscriptions you haven't used this month. If they've simply gone up, raise those limits so the plan stays honest.",
+                    money(summary.needs),
+                    money(plan.needs),
+                ),
             ));
         }
     }
@@ -414,21 +414,19 @@ pub fn generate(
                 Severity::Warning,
                 "Your category budgets add up to more than you can spend",
                 format!(
-                    "They total {} but income minus savings leaves {}. Use suggested budgets to rebalance.",
+                    "They total {} but income minus your savings goal leaves {}. Lower a few limits on the Budgets page so the plan fits.",
                     money(budgets),
                     money(summary.spendable())
                 ),
-            )
-            .with(InsightAction::SuggestBudgets),
+            ),
         );
     } else if budgets == 0 && data.settings.salary > 0 {
         out.push(
             Insight::new(
                 Severity::Tip,
                 "Give each category a limit",
-                "A limit per category turns a vague total into a clear yes or no at the till. Suggested budgets split your pay 50/30/20.",
-            )
-            .with(InsightAction::SuggestBudgets),
+                "A limit per category turns a vague total into a clear yes or no at the till. Set them on the Budgets page and your plan for your income fills in as you go.",
+            ),
         );
     }
 
@@ -747,6 +745,7 @@ mod tests {
         account: None,
         goal: None,
         debit: None,
+        recipient: None,
         })
         .unwrap();
     }
@@ -825,12 +824,36 @@ mod tests {
     }
 
     #[test]
-    fn wants_share_warning() {
+    fn wants_over_the_users_own_plan() {
         let mut data = base();
         spend(&mut data, 12, 2, 1_200_000, 6); // 40% of income on shopping
+        // No limits on wants: there is no plan to be over.
         let v = run(&data, d(12, 30));
+        assert!(!v.iter().any(|i| i.title.starts_with("Wants are")), "{:?}", titles(&v));
+
+        for (cat, budget) in [(5, 300_000), (6, 500_000)] {
+            data.categories.iter_mut().find(|c| c.id == cat).unwrap().budget = budget;
+        }
+        let v = run(&data, d(12, 30));
+        let hit = v
+            .iter()
+            .find(|i| i.title.starts_with("Wants are"))
+            .unwrap_or_else(|| panic!("{:?}", titles(&v)));
+        assert_eq!(hit.severity, Severity::Warning);
+        assert!(hit.title.contains("4,000"), "{}", hit.title);
+    }
+
+    #[test]
+    fn needs_over_the_users_own_plan() {
+        let mut data = base();
+        data.categories.iter_mut().find(|c| c.id == 1).unwrap().budget = 1_000_000;
+        spend(&mut data, 12, 1, 1_000_000, 1);
+        let v = run(&data, d(12, 20));
+        assert!(!v.iter().any(|i| i.title.starts_with("Essentials")), "{:?}", titles(&v));
+        spend(&mut data, 12, 5, 200_000, 2); // groceries, a need without its own limit
+        let v = run(&data, d(12, 20));
         assert!(
-            v.iter().any(|i| i.title.starts_with("Wants are 40%")),
+            v.iter().any(|i| i.title.starts_with("Essentials are") && i.severity == Severity::Tip),
             "{:?}",
             titles(&v)
         );
@@ -903,6 +926,7 @@ mod tests {
             account: Some(card),
             goal: None,
             debit: None,
+            recipient: None,
         })
         .unwrap();
     }
@@ -945,7 +969,7 @@ mod tests {
         let mut data = base();
         let visa = add_card(&mut data, 10_000_000);
         on_card(&mut data, 11, 20, 500_000, visa); // billed Dec 1, due Dec 22
-        let input = crate::debit::DebitInput { name: "BPI Debit".into(), paydays: vec![] };
+        let input = crate::debit::DebitInput { name: "BPI Debit".into(), paydays: vec![], kind: crate::debit::AccountKind::Bank };
         let debit = data.add_debit(input, 100_000, d(12, 1)).unwrap();
         let short = run(&data, d(12, 19));
         assert!(

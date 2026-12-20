@@ -2,6 +2,8 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use crate::debit::DebitAccount;
+use crate::moves::MoveInput;
+use crate::installments::{Installment, InstallmentPart};
 use crate::subscriptions::Subscription;
 
 
@@ -20,8 +22,8 @@ pub enum ThemePref {
     Dark,
 }
 
-/// Needs are costs you'd struggle to avoid; wants are choices. The split drives
-/// the 50/30/20 check.
+/// Needs are costs you'd struggle to avoid; wants are choices. Category limits
+/// of each kind make up the user's own income plan (`budget::IncomePlan`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CategoryKind {
@@ -61,12 +63,15 @@ pub enum TxKind {
     SavingsDeposit,
     /// Taking money out of a savings account.
     SavingsWithdrawal,
+    /// Moving money between your own cash, bank accounts and e-wallets
+    /// (`debit` = from, `account` = to, `None` = cash). See `moves.rs`.
+    Move,
 }
 
 impl TxKind {
     /// Money moving between your own accounts rather than in or out.
     pub fn is_transfer(self) -> bool {
-        matches!(self, TxKind::CardPayment | TxKind::SavingsDeposit | TxKind::SavingsWithdrawal)
+        matches!(self, TxKind::CardPayment | TxKind::SavingsDeposit | TxKind::SavingsWithdrawal | TxKind::Move)
     }
 
     pub fn label(self) -> &'static str {
@@ -76,6 +81,7 @@ impl TxKind {
             TxKind::CardPayment => "Card payment",
             TxKind::SavingsDeposit => "Move to savings",
             TxKind::SavingsWithdrawal => "Take from savings",
+            TxKind::Move => "Move",
         }
     }
 }
@@ -106,6 +112,19 @@ pub struct Transaction {
     /// for expenses, possibly a credit card in `account`.
     #[serde(default)]
     pub debit: Option<u64>,
+    /// Expenses only: the person the money was sent to (a send). `None` for
+    /// ordinary spending.
+    #[serde(default)]
+    pub recipient: Option<String>,
+    /// Expenses only: the move this is the transfer fee of.
+    #[serde(default)]
+    pub fee_of: Option<u64>,
+    /// Expenses only: the installment plan this portion (or payoff) belongs to.
+    #[serde(default)]
+    pub installment: Option<u64>,
+    /// Which part of the plan it is, when `installment` is set.
+    #[serde(default)]
+    pub installment_part: Option<InstallmentPart>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +230,8 @@ pub struct AppData {
     pub subscriptions: Vec<Subscription>,
     #[serde(default)]
     pub debit_accounts: Vec<DebitAccount>,
+    #[serde(default)]
+    pub installments: Vec<Installment>,
     pub next_id: u64,
 }
 
@@ -228,6 +249,7 @@ impl Default for AppData {
             goals: Vec::new(),
             subscriptions: Vec::new(),
             debit_accounts: Vec::new(),
+            installments: Vec::new(),
             next_id,
         }
     }
@@ -274,6 +296,9 @@ pub enum DataError {
     InvalidDay,
     PastDeadline,
     MissingDebit,
+    SameAccount,
+    InvalidMonths,
+    FewerMonthsThanBilled,
 }
 
 impl std::fmt::Display for DataError {
@@ -288,7 +313,10 @@ impl std::fmt::Display for DataError {
             DataError::MissingSavings => "Choose a savings account.",
             DataError::InvalidDay => "Days must be between 1 and 31.",
             DataError::PastDeadline => "Pick a date in the future.",
-            DataError::MissingDebit => "That debit card no longer exists.",
+            DataError::MissingDebit => "That account no longer exists.",
+            DataError::SameAccount => "Pick two different places.",
+            DataError::InvalidMonths => "Months must be between 1 and 60.",
+            DataError::FewerMonthsThanBilled => "That's fewer months than have already been billed.",
         })
     }
 }
@@ -307,6 +335,8 @@ pub struct TxInput {
     pub goal: Option<u64>,
     /// See [`Transaction::debit`].
     pub debit: Option<u64>,
+    /// See [`Transaction::recipient`].
+    pub recipient: Option<String>,
 }
 
 /// Fields for a new or edited goal.
@@ -384,6 +414,8 @@ impl AppData {
                 Some(id) if self.savings_account(id).is_some() => Ok(Some(id)),
                 _ => Err(DataError::MissingSavings),
             },
+            // Moves are checked by `check_move` (see moves.rs).
+            TxKind::Move => Ok(account),
         }
     }
 
@@ -399,6 +431,9 @@ impl AppData {
     }
 
     pub fn add_transaction(&mut self, input: TxInput) -> Result<u64, DataError> {
+        if input.kind == TxKind::Move {
+            return self.record_move(MoveInput::from_tx(input, 0));
+        }
         if input.amount <= 0 {
             return Err(DataError::InvalidAmount);
         }
@@ -418,11 +453,19 @@ impl AppData {
             goal,
             subscription: None,
             debit,
+            recipient: valid_recipient(input.kind, input.recipient.as_deref()),
+            fee_of: None,
+            installment: None,
+            installment_part: None,
         });
         Ok(id)
     }
 
     pub fn update_transaction(&mut self, id: u64, input: TxInput) -> Result<(), DataError> {
+        if input.kind == TxKind::Move {
+            let fee = self.move_fee(id);
+            return self.update_move(id, MoveInput::from_tx(input, fee));
+        }
         if input.amount <= 0 {
             return Err(DataError::InvalidAmount);
         }
@@ -443,6 +486,14 @@ impl AppData {
         tx.account = account;
         tx.goal = goal;
         tx.debit = debit;
+        tx.recipient = valid_recipient(input.kind, input.recipient.as_deref());
+        if tx.kind != TxKind::Expense {
+            tx.fee_of = None;
+        }
+        // No longer a move: its fee stays, as ordinary spending.
+        for t in self.transactions.iter_mut().filter(|t| t.fee_of == Some(id)) {
+            t.fee_of = None;
+        }
         Ok(())
     }
 
@@ -565,6 +616,12 @@ impl AppData {
         for s in self.subscriptions.iter_mut().filter(|s| s.account == Some(id)) {
             s.account = None;
         }
+        self.installments.retain(|p| p.card != id);
+        for t in self.transactions.iter_mut() {
+            if t.installment.is_some_and(|p| !self.installments.iter().any(|x| x.id == p)) {
+                t.installment = None;
+            }
+        }
         Ok(())
     }
 
@@ -612,9 +669,14 @@ impl AppData {
         Ok(())
     }
 
-    pub fn delete_transaction(&mut self, id: u64) -> Option<Transaction> {
-        let idx = self.transactions.iter().position(|t| t.id == id)?;
-        Some(self.transactions.remove(idx))
+    /// Removes a transaction, and a move's fee with it. Returns what was
+    /// removed (empty if nothing), so it can be put back.
+    pub fn delete_transaction(&mut self, id: u64) -> Vec<Transaction> {
+        let (removed, kept) = std::mem::take(&mut self.transactions)
+            .into_iter()
+            .partition(|t| t.id == id || t.fee_of == Some(id));
+        self.transactions = kept;
+        removed
     }
 
     pub fn add_category(&mut self, name: &str, kind: CategoryKind) -> Result<u64, DataError> {
@@ -727,6 +789,7 @@ impl AppData {
             .chain(self.goals.iter().map(|g| g.id))
             .chain(self.subscriptions.iter().map(|s| s.id))
             .chain(self.debit_accounts.iter().map(|a| a.id))
+            .chain(self.installments.iter().map(|p| p.id))
             .max()
             .unwrap_or(0);
         self.next_id = self.next_id.max(max_id + 1);
@@ -736,12 +799,23 @@ impl AppData {
         let goal_ids: Vec<u64> = self.goals.iter().map(|g| g.id).collect();
         let sub_ids: Vec<u64> = self.subscriptions.iter().map(|s| s.id).collect();
         let debit_ids: Vec<u64> = self.debit_accounts.iter().map(|a| a.id).collect();
+        // A plan is billed to its card: without the card it goes.
+        self.installments.retain(|p| card_ids.contains(&p.card));
+        for p in self.installments.iter_mut() {
+            if !ids.contains(&p.category_id) {
+                p.category_id = OTHER_CATEGORY_ID;
+            }
+            p.months = p.months.clamp(1, crate::installments::MAX_MONTHS);
+            p.billed = p.billed.min(p.months);
+        }
+        let plan_ids: Vec<u64> = self.installments.iter().map(|p| p.id).collect();
         // Transfers pointing at an account that no longer exists can't be shown meaningfully.
         self.transactions.retain(|t| match t.kind {
             TxKind::CardPayment => t.account.is_some_and(|a| card_ids.contains(&a)),
             TxKind::SavingsDeposit | TxKind::SavingsWithdrawal => t.account.is_some_and(|a| savings_ids.contains(&a)),
             _ => true,
         });
+        let move_ids: Vec<u64> = self.transactions.iter().filter(|t| t.kind == TxKind::Move).map(|t| t.id).collect();
         for tx in self.transactions.iter_mut() {
             if !ids.contains(&tx.category_id) {
                 tx.category_id = OTHER_CATEGORY_ID;
@@ -749,20 +823,36 @@ impl AppData {
             match tx.kind {
                 TxKind::Expense if tx.account.is_some_and(|a| !card_ids.contains(&a)) => tx.account = None,
                 TxKind::Income => tx.account = None,
+                TxKind::Move if tx.account.is_some_and(|a| !debit_ids.contains(&a)) => tx.account = None,
                 _ => {}
+            }
+            if tx.kind != TxKind::Expense || tx.fee_of.is_some_and(|m| !move_ids.contains(&m)) {
+                tx.fee_of = None;
             }
             if !matches!(tx.kind, TxKind::SavingsDeposit | TxKind::SavingsWithdrawal)
                 || tx.goal.is_some_and(|g| !goal_ids.contains(&g))
             {
                 tx.goal = None;
             }
+            tx.recipient = valid_recipient(tx.kind, tx.recipient.as_deref());
             if tx.kind != TxKind::Expense || tx.subscription.is_some_and(|s| !sub_ids.contains(&s)) {
                 tx.subscription = None;
+            }
+            if tx.kind != TxKind::Expense || tx.installment.is_some_and(|p| !plan_ids.contains(&p)) {
+                tx.installment = None;
+            }
+            if tx.installment.is_none() {
+                tx.installment_part = None;
             }
             if tx.debit.is_some_and(|d| !debit_ids.contains(&d)) || (tx.kind == TxKind::Expense && tx.account.is_some()) {
                 tx.debit = None;
             }
         }
+        self.drop_empty_moves();
+        // A move has one fee. Two devices adding one while apart leaves two
+        // after a sync: keep the first.
+        let mut seen = std::collections::HashSet::new();
+        self.transactions.retain(|t| t.fee_of.is_none_or(|m| seen.insert(m)));
         for s in self.subscriptions.iter_mut() {
             if !ids.contains(&s.category_id) {
                 s.category_id = OTHER_CATEGORY_ID;
@@ -779,6 +869,12 @@ impl AppData {
         self.version = SCHEMA_VERSION;
         self
     }
+}
+
+/// A send's recipient: trimmed, and only on expenses.
+fn valid_recipient(kind: TxKind, name: Option<&str>) -> Option<String> {
+    let name = name?.trim();
+    (kind == TxKind::Expense && !name.is_empty()).then(|| name.to_string())
 }
 
 #[cfg(test)]
@@ -799,6 +895,7 @@ mod tests {
             account: None,
             goal: None,
             debit: None,
+            recipient: None,
         }
     }
 
@@ -912,6 +1009,60 @@ mod tests {
     }
 
     #[test]
+    fn old_files_without_installments_load() {
+        let json = r#"{"version":1,"settings":{"salary":100,"savings_goal_pct":20,"theme":"system","onboarded":true},
+            "categories":[],"transactions":[{"id":20,"kind":"expense","amount":5,"category_id":1,"date":"2026-12-01","note":""}],"next_id":21}"#;
+        let data: AppData = serde_json::from_str(json).unwrap();
+        let data = data.normalize();
+        assert!(data.installments.is_empty());
+        assert_eq!(data.transactions[0].installment, None);
+    }
+
+    #[test]
+    fn send_keeps_a_trimmed_recipient() {
+        let mut data = AppData::default();
+        let id = data.add_transaction(TxInput { recipient: Some("  Mama ".into()), ..expense(500, 2) }).unwrap();
+        let tx = data.transactions.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(tx.recipient.as_deref(), Some("Mama"));
+        assert_eq!(tx.kind, TxKind::Expense);
+    }
+
+    #[test]
+    fn recipient_only_on_expenses() {
+        let mut data = AppData::default();
+        let income = data
+            .add_transaction(TxInput { kind: TxKind::Income, recipient: Some("Mama".into()), ..expense(500, 0) })
+            .unwrap();
+        let blank = data.add_transaction(TxInput { recipient: Some("   ".into()), ..expense(500, 2) }).unwrap();
+        let send = data.add_transaction(TxInput { recipient: Some("Mama".into()), ..expense(500, 2) }).unwrap();
+        data.update_transaction(send, TxInput { kind: TxKind::Income, recipient: Some("Mama".into()), ..expense(500, 0) })
+            .unwrap();
+        let recipient = |id: u64| data.transactions.iter().find(|t| t.id == id).unwrap().recipient.clone();
+        assert_eq!(recipient(income), None);
+        assert_eq!(recipient(blank), None);
+        assert_eq!(recipient(send), None);
+    }
+
+    #[test]
+    fn old_transactions_without_recipient_load() {
+        let json = r#"{"id":20,"kind":"expense","amount":5,"category_id":1,"date":"2026-12-01","note":""}"#;
+        let tx: Transaction = serde_json::from_str(json).unwrap();
+        assert_eq!(tx.recipient, None);
+    }
+
+    #[test]
+    fn normalize_drops_recipient_on_non_expenses() {
+        let mut data = AppData::default();
+        let visa = data.add_card(card_input("Visa")).unwrap();
+        let paid = data
+            .add_transaction(TxInput { kind: TxKind::CardPayment, account: Some(visa), ..expense(500, 0) })
+            .unwrap();
+        data.transactions.iter_mut().find(|t| t.id == paid).unwrap().recipient = Some("Mama".into());
+        let data = data.normalize();
+        assert_eq!(data.transactions.iter().find(|t| t.id == paid).unwrap().recipient, None);
+    }
+
+    #[test]
     fn old_files_with_an_ai_review_still_load() {
         // Earlier versions saved the last AI review; it's no longer kept.
         let json = r#"{"version":2,"settings":{"salary":100,"currency":"PHP","savings_goal_pct":20,"theme":"system","onboarded":true},
@@ -939,7 +1090,7 @@ mod tests {
         data.update_transaction(id, expense(700, 3)).unwrap();
         assert_eq!(data.transactions[0].amount, 700);
         assert_eq!(data.transactions[0].category_id, 3);
-        assert!(data.delete_transaction(id).is_some());
+        assert_eq!(data.delete_transaction(id).len(), 1);
         assert!(data.transactions.is_empty());
     }
 

@@ -27,7 +27,7 @@ pub fn Settings() -> Element {
             salary_error.set(None);
             if v != store.data.peek().settings.salary {
                 store.update(|d| d.settings.salary = v);
-                store.notify("Take-home pay updated.", None);
+                store.notify("Take-home pay updated.");
             }
         }
         Err(e) => salary_error.set(Some(e.to_string())),

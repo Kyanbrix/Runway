@@ -2,6 +2,7 @@
 //! pixels, so text stays the same size at every window width.
 
 use dioxus::prelude::*;
+use finance_core::fx::{DayRate, format_rate, series_stats};
 use finance_core::{Currency, PESO};
 
 use super::icons::{Icon, Svg};
@@ -150,6 +151,10 @@ fn use_width() -> Signal<f64> {
 // Daily spending columns with the daily allowance as a reference line.
 // ---------------------------------------------------------------------------
 
+/// Space between the centres of two day labels so they don't touch ("20" next
+/// to "21" in the bold today style is about 24px wide).
+const MIN_LABEL_GAP: f64 = 26.0;
+
 #[component]
 pub fn DailyBars(
     values: Vec<i64>,
@@ -252,7 +257,11 @@ pub fn DailyBars(
                     text { class: "ref-label", x: "{w - mr}", y: "{allowance_y - 6.0}", text_anchor: "end", "{allowance_label}" }
                 }
                 // X ticks
-                {(0..n).filter(|i| i % label_every == 0 || Some(*i) == today).map(|i| {
+                {(0..n).filter(|i| {
+                    // Today's label wins: drop a regular label close enough to overlap it.
+                    let clear_of_today = today.is_none_or(|t| (t.abs_diff(*i) as f64) * band >= MIN_LABEL_GAP);
+                    Some(*i) == today || (i % label_every == 0 && clear_of_today)
+                }).map(|i| {
                     let x = ml + band * i as f64 + band / 2.0;
                     let is_today = Some(i) == today;
                     rsx! {
@@ -429,6 +438,85 @@ pub fn PaceLine(
 }
 
 // ---------------------------------------------------------------------------
+// An exchange rate over time (the Currency page).
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn RateLine(points: Vec<DayRate>, label: String) -> Element {
+    let mut width = use_width();
+    let mut hover = use_signal(|| None::<usize>);
+    let w = width().max(260.0);
+    let (ml, mr, mt, mb) = (58.0, 16.0, 18.0, 26.0);
+    let pw = w - ml - mr;
+    let ph = HEIGHT - mt - mb;
+    let n = points.len();
+    let Some(stats) = series_stats(&points) else {
+        return rsx! { p { class: "muted chart-empty", "No rates for this period." } };
+    };
+    // The rate moves within a narrow band: scale to it, not from zero.
+    let pad = ((stats.high - stats.low) * 0.08).max(stats.high.abs() * 0.002);
+    let (ymin, ymax) = (stats.low - pad, stats.high + pad);
+    let x = |i: usize| if n == 1 { ml + pw / 2.0 } else { ml + i as f64 / (n - 1) as f64 * pw };
+    let y = |v: f64| mt + ph - (v - ymin) / (ymax - ymin) * ph;
+    let mut line = String::new();
+    for (i, p) in points.iter().enumerate() {
+        line.push_str(&format!("{}{},{} ", if i == 0 { "M" } else { "L" }, x(i), y(p.rate)));
+    }
+    let area = format!("{line}L{},{} L{},{} Z", x(n - 1), mt + ph, x(0), mt + ph);
+    let ticks = [stats.low, (stats.low + stats.high) / 2.0, stats.high];
+    let mut x_labels = vec![0, n / 2, n - 1];
+    x_labels.dedup();
+    let tooltip = hover().filter(|i| *i < n).map(|i| {
+        let p = points[i];
+        (x(i), y(p.rate), vec![p.date.format("%b %-d, %Y").to_string(), format_rate(p.rate)])
+    });
+    let slot = pw / n as f64;
+    rsx! {
+        div {
+            class: "chart-frame",
+            onresize: move |e| if let Ok(s) = e.get_content_box_size() { width.set(s.width) },
+            onmouseleave: move |_| hover.set(None),
+            svg {
+                width: "{w}",
+                height: "{HEIGHT}",
+                role: "img",
+                "aria-label": "{label}",
+                {ticks.iter().enumerate().map(|(i, t)| {
+                    let ty = y(*t);
+                    rsx! {
+                        g { key: "{i}",
+                            line { class: "grid", x1: "{ml}", x2: "{w - mr}", y1: "{ty}", y2: "{ty}" }
+                            text { class: "tick", x: "{ml - 8.0}", y: "{ty}", text_anchor: "end", dominant_baseline: "middle", "{format_rate(*t)}" }
+                        }
+                    }
+                })}
+                {x_labels.iter().map(|i| {
+                    let anchor = if *i == 0 { "start" } else if *i == n - 1 { "end" } else { "middle" };
+                    let label = points[*i].date.format("%b %-d").to_string();
+                    rsx! { text { key: "{i}", class: "tick", x: "{x(*i)}", y: "{HEIGHT - 8.0}", text_anchor: "{anchor}", "{label}" } }
+                })}
+                path { class: "area", d: "{area}" }
+                if let Some((hx, _, _)) = &tooltip {
+                    line { class: "crosshair", x1: "{hx}", x2: "{hx}", y1: "{mt}", y2: "{mt + ph}" }
+                }
+                path { class: "line", d: "{line}" }
+                circle { class: "dot", cx: "{x(n - 1)}", cy: "{y(points[n - 1].rate)}", r: "4" }
+                {(0..n).map(|i| {
+                    let x0 = x(i) - slot / 2.0;
+                    rsx! {
+                        rect { key: "{i}", class: "hit", x: "{x0}", y: "{mt}", width: "{slot}", height: "{ph}",
+                            onmouseenter: move |_| hover.set(Some(i)) }
+                    }
+                })}
+            }
+            if let Some((tx, ty, lines)) = tooltip {
+                Tooltip { x: tx, y: ty, width: w, lines }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // One whole split into parts: where the month's money went.
 // ---------------------------------------------------------------------------
 
@@ -496,6 +584,108 @@ pub fn SegmentedBar(parts: Vec<Part>) -> Element {
             }
             p { class: "segbar-detail", "aria-live": "polite",
                 {detail.unwrap_or_else(|| "Hover or focus a block for its amount.".to_string())}
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A ring split into parts (the Year page): hover or focus a slice to read it
+// in the middle, tap it to pick it.
+// ---------------------------------------------------------------------------
+
+/// Smallest arc drawn for a slice, in ring units (the ring is 200 across and
+/// about 500 around), so tiny categories stay a visible, tappable sliver.
+const MIN_ARC: f64 = 3.0;
+
+#[component]
+pub fn Donut(
+    parts: Vec<Part>,
+    center_label: String,
+    center_value: String,
+    #[props(default)] center_note: String,
+    selected: Signal<Option<usize>>,
+    on_pick: EventHandler<usize>,
+) -> Element {
+    let cur = PESO;
+    let mut selected = selected;
+    let total: i64 = parts.iter().map(|p| p.amount).sum();
+    const R: f64 = 80.0;
+    let circumference = 2.0 * std::f64::consts::PI * R;
+    // Shares, with tiny ones raised so their arc (after the gap) is at least
+    // MIN_ARC, and the rest scaled to fit.
+    let gap = if parts.len() > 1 { 1.5 } else { 0.0 };
+    let min_share = (MIN_ARC + gap) / circumference;
+    let raw: Vec<f64> = parts.iter().map(|p| (p.amount as f64 / total.max(1) as f64).max(min_share)).collect();
+    let sum: f64 = raw.iter().sum::<f64>().max(f64::EPSILON);
+    let mut start = 0.0;
+    let slices: Vec<(usize, f64, f64)> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let len = r / sum * circumference;
+            let slice = (i, start, (len - gap).max(MIN_ARC));
+            start += len;
+            slice
+        })
+        .collect();
+    let picked = selected().filter(|i| *i < parts.len());
+    let (label, value, note) = match picked.and_then(|i| parts.get(i)) {
+        Some(p) => (
+            p.name.clone(),
+            cur.format(p.amount),
+            format!("{:.1}% of the total", p.amount as f64 / total.max(1) as f64 * 100.0),
+        ),
+        None => (center_label, center_value, center_note),
+    };
+    rsx! {
+        div { class: "donut",
+            svg {
+                view_box: "0 0 200 200",
+                role: "img",
+                "aria-label": "Spending by category",
+                onmouseleave: move |_| selected.set(None),
+                circle { class: "donut-track", cx: "100", cy: "100", r: "{R}" }
+                g { transform: "rotate(-90 100 100)",
+                    {slices.into_iter().map(|(i, offset, len)| {
+                        let p = &parts[i];
+                        let class = format!(
+                            "donut-slice {}{}",
+                            slot_class(p.slot),
+                            if picked.is_some_and(|s| s != i) { " dim" } else { "" }
+                        );
+                        let aria = format!(
+                            "{}: {}, {:.1}%",
+                            p.name,
+                            cur.format(p.amount),
+                            p.amount as f64 / total.max(1) as f64 * 100.0
+                        );
+                        rsx! {
+                            circle {
+                                key: "{i}",
+                                class: "{class}",
+                                cx: "100", cy: "100", r: "{R}",
+                                stroke_dasharray: "{len} {circumference - len}",
+                                stroke_dashoffset: "{-offset}",
+                                tabindex: "0",
+                                role: "button",
+                                "aria-label": "{aria}",
+                                onmouseenter: move |_| selected.set(Some(i)),
+                                onfocus: move |_| selected.set(Some(i)),
+                                onblur: move |_| selected.set(None),
+                                onclick: move |_| on_pick.call(i),
+                                onkeydown: move |e: KeyboardEvent| if e.key() == Key::Enter { on_pick.call(i) },
+                            }
+                        }
+                    })}
+                }
+            }
+            div { class: "donut-center", "aria-live": "polite",
+                span { class: "donut-label", "{label}" }
+                span { class: "donut-value", "{value}" }
+                if !note.is_empty() {
+                    span { class: "donut-note", "{note}" }
+                }
             }
         }
     }

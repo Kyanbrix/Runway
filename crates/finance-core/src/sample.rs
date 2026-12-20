@@ -5,6 +5,7 @@ use chrono::{Datelike, NaiveDate};
 use crate::accounts::amount_due;
 use crate::model::{AppData, CardInput, GoalInput, TxInput, TxKind};
 use crate::debit::DebitInput;
+use crate::installments::InstallmentInput;
 use crate::subscriptions::SubscriptionInput;
 use crate::month::YearMonth;
 
@@ -33,7 +34,7 @@ impl Lcg {
 /// salary of 45,000 units: two credit cards (paid in full each due date), an
 /// emergency-fund savings account, a debit account that receives the salary,
 /// two goals and five subscriptions. Wants run a little hot in the
-/// current month so the suggestions have something to say.
+/// current month so the insights have something to say.
 pub fn sample_data(today: NaiveDate) -> AppData {
     let mut data = AppData::default();
     data.settings.salary = 4_500_000;
@@ -76,7 +77,7 @@ pub fn sample_data(today: NaiveDate) -> AppData {
     let fund = data.add_savings("Savings account", 3_500_000).expect("sample savings");
     // Salary lands here semi-monthly; rent, bills and card payments go out of it.
     let bpi = data
-        .add_debit(DebitInput { name: "BPI Debit".into(), paydays: vec![15, 30] }, 800_000, start.pred_opt().expect("valid date"))
+        .add_debit(DebitInput { name: "BPI Debit".into(), paydays: vec![15, 30], kind: crate::debit::AccountKind::Bank }, 800_000, start.pred_opt().expect("valid date"))
         .expect("sample debit");
     let emergency = data
         .add_goal(
@@ -114,12 +115,13 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                     account: account.filter(|a| *a != bpi),
                     goal: None,
                     debit: account.filter(|a| *a == bpi),
+                    recipient: None,
                 });
             }
         };
         add(1, 1_200_000, 1, "Rent", Some(bpi));
         add(5, rng.range(180_000, 260_000), 4, "Electricity & water", Some(bpi));
-        // Wants run hotter in the current month so the suggestions have something to say.
+        // Wants run hotter in the current month so the insights have something to say.
         let hot = if month == now { 2 } else { 1 };
         for day in 1..=last_day {
             let weekday = month.day(day).weekday().number_from_monday();
@@ -162,6 +164,7 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                     account: Some(fund),
                     goal: Some(goal),
                     debit: Some(bpi),
+                    recipient: None,
                 });
             }
         }
@@ -175,6 +178,7 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                 account: None,
                 goal: None,
                 debit: Some(bpi),
+                recipient: None,
             });
         }
     }
@@ -199,6 +203,22 @@ pub fn sample_data(today: NaiveDate) -> AppData {
     }
     data.sync_subscriptions(today);
 
+    // A phone on a 12-month 0% plan.
+    let _ = data.add_installment(
+        InstallmentInput {
+            card: visa,
+            name: "Phone".into(),
+            category_id: 6,
+            price: 3_599_000,
+            months: 12,
+            addon_bps: 0,
+            bought: today - chrono::Duration::days(75),
+            already_billed: 0,
+        },
+        today,
+    );
+    data.sync_installments(today);
+
     // Pay every statement in full on its due date, oldest first.
     let mut dues: Vec<(NaiveDate, u64)> = months
         .iter()
@@ -219,6 +239,7 @@ pub fn sample_data(today: NaiveDate) -> AppData {
                 account: Some(card_id),
                 goal: None,
                 debit: Some(bpi),
+                recipient: None,
             });
         }
     }
