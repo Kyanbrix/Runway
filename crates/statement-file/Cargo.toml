@@ -1,0 +1,13 @@
+[package]
+name = "statement-file"
+description = "Unlocks bank statement files (PDF, Excel) and pulls out their text for Runway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+finance-core.workspace = true
+# All pure Rust: this runs inside the web UI, so files and passwords stay there.
+lopdf = { version = "0.48", default-features = false, features = ["wasm_js"] }
+calamine = "0.40"
+office-crypto = "0.4"
