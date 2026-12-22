@@ -2,6 +2,7 @@
 //! back to `localStorage` in a plain browser (handy for `dx serve` previews).
 
 use chrono::NaiveDate;
+use finance_core::ai::DailyAdvice;
 use finance_core::AppData;
 use finance_core::auth::User;
 use wasm_bindgen::prelude::*;
@@ -28,6 +29,37 @@ fn js_error(e: JsValue) -> String {
 
 fn local_storage() -> Option<web_sys::Storage> {
     window().local_storage().ok().flatten()
+}
+
+const ADVICE_KEY: &str = "runway-advice";
+
+/// The AI's advice for the day, kept on this device only.
+pub fn read_advice() -> Option<DailyAdvice> {
+    serde_json::from_str(&local_storage()?.get_item(ADVICE_KEY).ok()??).ok()
+}
+
+pub fn write_advice(advice: Option<&DailyAdvice>) {
+    let Some(storage) = local_storage() else { return };
+    let _ = match advice.and_then(|a| serde_json::to_string(a).ok()) {
+        Some(json) => storage.set_item(ADVICE_KEY, &json),
+        None => storage.remove_item(ADVICE_KEY),
+    };
+}
+
+const HIDDEN_KEY: &str = "runway-hidden-balances";
+
+/// The accounts whose balance is hidden on their card, on this device only.
+pub fn read_hidden_balances() -> Vec<u64> {
+    let saved = local_storage().and_then(|s| s.get_item(HIDDEN_KEY).ok()?);
+    saved.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+}
+
+pub fn write_hidden_balances(ids: &[u64]) {
+    let Some(storage) = local_storage() else { return };
+    let _ = match serde_json::to_string(ids) {
+        Ok(json) if !ids.is_empty() => storage.set_item(HIDDEN_KEY, &json),
+        _ => storage.remove_item(HIDDEN_KEY),
+    };
 }
 
 fn parse(json: &str) -> Result<AppData, String> {
@@ -237,6 +269,38 @@ pub fn on_open_page(f: impl FnMut(String) + 'static) {
     }
     // Lives as long as the page.
     closure.forget();
+}
+
+/// Calls `f` with pictures shared to the phone app, now and later.
+/// `MainActivity.kt` keeps them until they're collected here.
+pub fn on_shared_images(f: impl FnMut(Vec<Vec<u8>>) + 'static) {
+    let mut f = f;
+    let closure = Closure::<dyn FnMut(JsValue)>::new(move |count: JsValue| {
+        let count = count.as_f64().unwrap_or(0.0) as u32;
+        let images: Vec<Vec<u8>> = (0..count).filter_map(shared_image).collect();
+        let _ = android("clearSharedImages", &[]);
+        f(images);
+    });
+    let _ = js_sys::Reflect::set(&window(), &JsValue::from_str("runwaySharedImages"), closure.as_ref());
+    // Lives as long as the page.
+    closure.forget();
+}
+
+fn shared_image(index: u32) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let text = android("sharedImage", &[JsValue::from_f64(index as f64)])?.as_string()?;
+    base64::engine::general_purpose::STANDARD.decode(text).ok().filter(|b| !b.is_empty())
+}
+
+/// Calls a method of `window.RunwayAndroid`. `None` on other systems.
+fn android(method: &str, args: &[JsValue]) -> Option<JsValue> {
+    let host = js_sys::Reflect::get(&window(), &JsValue::from_str("RunwayAndroid")).ok().filter(|h| h.is_object())?;
+    let method: js_sys::Function = js_sys::Reflect::get(&host, &JsValue::from_str(method)).ok()?.dyn_into().ok()?;
+    let list = js_sys::Array::new();
+    args.iter().for_each(|a| {
+        list.push(a);
+    });
+    js_sys::Reflect::apply(&method, &host, &list).ok()
 }
 
 /// Today's date in the user's local time zone.

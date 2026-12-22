@@ -6,8 +6,7 @@ use dioxus::prelude::*;
 use finance_core::{PESO, YearMonth, first_year, year_purchases, year_spending};
 
 use crate::components::charts::{ChartCard, Donut, Part, slot_class};
-use crate::components::icons::{Icon, Svg};
-use crate::components::widgets::Modal;
+use crate::components::widgets::{Modal, PageHead};
 use crate::pages::transactions::TxRow;
 use crate::store::use_store;
 
@@ -19,6 +18,7 @@ pub fn Year() -> Element {
     let mut year = use_signal(|| this_year);
     let mut selected = use_signal(|| None::<usize>);
     let mut open = use_signal(|| None::<u64>);
+    let mut picking = use_signal(|| false);
     let y = year();
     let (spend, oldest) = {
         let data = store.data.read();
@@ -56,29 +56,19 @@ pub fn Year() -> Element {
 
     rsx! {
         div { class: "page",
-            header { class: "page-head",
-                div { class: "month-switcher", role: "group", "aria-label": "Choose year",
-                    button {
-                        class: "icon-btn",
-                        "aria-label": "Previous year",
-                        disabled: y <= oldest,
-                        onclick: move |_| { year.set(y - 1); selected.set(None); },
-                        Svg { icon: Icon::ChevronLeft, size: 18 }
-                    }
-                    span { class: "month-label", "{y}" }
-                    button {
-                        class: "icon-btn",
-                        "aria-label": "Next year",
-                        disabled: y >= this_year,
-                        onclick: move |_| { year.set(y + 1); selected.set(None); },
-                        Svg { icon: Icon::ChevronRight, size: 18 }
-                    }
+            if oldest < this_year {
+                PageHead {
+                    title: "Year in spending",
+                    period: "{y}",
+                    current: y == this_year,
+                    on_pick: move |_| picking.set(true),
                 }
+            } else {
+                h1 { class: "page-title", "Year in spending" }
             }
-            h1 { class: "page-title", "Year in spending" }
 
             ChartCard {
-                title: "Where it went".to_string(),
+                title: format!("Where it went in {y}"),
                 subtitle: if spend.total > 0 { "Tap a category to see its purchases.".to_string() } else { String::new() },
                 class: "year-card".to_string(),
                 table,
@@ -123,6 +113,22 @@ pub fn Year() -> Element {
             }
         }
 
+        if picking() {
+            Modal { title: "Choose a year", on_close: move |_| picking.set(false),
+                div { class: "month-grid",
+                    for v in (oldest..=this_year).rev() {
+                        button {
+                            key: "{v}",
+                            r#type: "button",
+                            class: if v == y { "month-cell on" } else { "month-cell" },
+                            "aria-pressed": "{v == y}",
+                            onclick: move |_| { year.set(v); selected.set(None); picking.set(false); },
+                            "{v}"
+                        }
+                    }
+                }
+            }
+        }
         if let Some(id) = open() {
             CategorySheet { key: "{id}-{y}", category_id: id, year: y, on_close: move |_| open.set(None) }
         }

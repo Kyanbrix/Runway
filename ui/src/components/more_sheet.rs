@@ -8,15 +8,25 @@ use super::icons::{Icon, Svg};
 use crate::store::{Page, use_store};
 
 /// Pages that leave the phone tab bar for the More sheet.
-pub const MORE_PAGES: [Page; 6] =
-    [Page::Subscriptions, Page::Goals, Page::Year, Page::Currency, Page::Assistant, Page::Settings];
+pub const MORE_PAGES: [Page; 8] = [
+    Page::Savings,
+    Page::Subscriptions,
+    Page::Goals,
+    Page::Year,
+    Page::Currency,
+    Page::Stocks,
+    Page::Assistant,
+    Page::Settings,
+];
 
 fn note(page: Page) -> &'static str {
     match page {
         Page::Subscriptions => "Recurring monthly charges",
+        Page::Savings => "Your piggy banks",
         Page::Goals => "What you're saving for",
         Page::Year => "Where the year's money went",
         Page::Currency => "Convert pesos and see rates",
+        Page::Stocks => "All PSE stocks and today's prices",
         Page::Assistant => "Ask about your money",
         Page::Settings => "Income, theme and data",
         _ => "",

@@ -7,7 +7,7 @@ use finance_core::{
 
 use crate::components::charts::slot_class;
 use crate::components::icons::{Icon, Svg};
-use crate::components::widgets::{Meter, Modal, MonthSwitcher};
+use crate::components::widgets::{Meter, Modal, MonthHead};
 use crate::store::{ConfirmAction, use_store};
 
 #[component]
@@ -26,10 +26,7 @@ pub fn Budgets() -> Element {
 
     rsx! {
         div { class: "page",
-            header { class: "page-head",
-                MonthSwitcher {}
-            }
-            h1 { class: "page-title", "Budgets" }
+            MonthHead { title: "Budgets" }
 
             IncomePlanPanel { summary: s.clone() }
 
@@ -38,7 +35,9 @@ pub fn Budgets() -> Element {
                     div {
                         h2 { class: "panel-title", "Category budgets" }
                         p { class: "panel-sub",
-                            "Limits total {cur.format_whole(total_budget)} of the {cur.format_whole(spendable)} you can spend after saving."
+                            "Limits total {cur.format_whole(total_budget)} of the {cur.format_whole(spendable)} you can spend after saving"
+                            if s.loan_payments > 0 { " and {cur.format_whole(s.loan_payments)} of loan payments" }
+                            "."
                         }
                     }
                 }
@@ -217,7 +216,12 @@ fn IncomePlanPanel(summary: MonthSummary) -> Element {
                             if free == 0 {
                                 "Every peso has a job."
                             } else {
-                                "Not in any limit or savings yet. Give it to a category below, or keep it as a buffer."
+                                "Not in any limit or savings yet. "
+                                if s.loan_payments > 0 {
+                                    "Loan payments take {cur.format_whole(s.loan_payments)} of it this month."
+                                } else {
+                                    "Give it to a category below, or keep it as a buffer."
+                                }
                             }
                         }
                     }

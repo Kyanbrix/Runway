@@ -1,7 +1,10 @@
-//! The wallet on the Cards & savings page: every account in one row (debit
-//! cards, then credit cards, then savings), each with its own card colour, and
-//! the transactions that touched each one.
+//! The wallet on the Cards page: the accounts in one row (debit cards, credit
+//! cards, pay later, security deposits, then loans), each with its own card
+//! colour, and the transactions that touched each one. Savings are piggy banks
+//! on their own page (`piggy_banks`). Savings and security deposits at the same
+//! bank as a debit card are also listed inside that card (`inside_card`).
 
+use crate::card_design::{CardDesign, card_design};
 use crate::model::{AppData, DataError, Transaction};
 
 /// How many card colours there are (the `finish-0..` classes in the CSS).
@@ -11,7 +14,12 @@ pub const WALLET_COLORS: u8 = 8;
 pub enum WalletKind {
     Debit,
     Credit,
+    /// Buy now, pay later.
+    PayLater,
     Savings,
+    /// Held by the bank for a secured credit card.
+    Deposit,
+    Loan,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,20 +28,55 @@ pub struct WalletEntry {
     pub kind: WalletKind,
     pub name: String,
     pub color: u8,
+    /// The bank's real card, when Runway has it and the user didn't pick a
+    /// plain colour.
+    pub design: Option<CardDesign>,
 }
 
-/// Every account in wallet order: debit cards, credit cards, then savings.
+/// The cards in the wallet row, in order: debit cards, credit cards, pay
+/// later, security deposits, then loans.
 pub fn wallet(data: &AppData) -> Vec<WalletEntry> {
+    all_accounts(data).into_iter().filter(|e| e.kind != WalletKind::Savings && data.bank_card(e.id).is_none()).collect()
+}
+
+/// Every savings account, for the Savings page, including those that are also
+/// shown inside a debit card. Security deposits aren't savings.
+pub fn piggy_banks(data: &AppData) -> Vec<WalletEntry> {
+    all_accounts(data).into_iter().filter(|e| e.kind == WalletKind::Savings).collect()
+}
+
+/// The savings, then security deposits, shown inside a debit card.
+pub fn inside_card(data: &AppData, debit: u64) -> Vec<WalletEntry> {
+    all_accounts(data).into_iter().filter(|e| data.bank_card(e.id) == Some(debit)).collect()
+}
+
+/// Every account, with those shown inside a debit card.
+pub fn all_accounts(data: &AppData) -> Vec<WalletEntry> {
     let entry = |id, kind, name: &str, color: Option<u8>| WalletEntry {
         id,
         kind,
         name: name.to_string(),
         color: color.unwrap_or(0),
+        design: None,
     };
-    let debit = data.debit_accounts.iter().map(|a| entry(a.id, WalletKind::Debit, &a.name, a.color_slot));
-    let credit = data.cards.iter().map(|c| entry(c.id, WalletKind::Credit, &c.name, c.color_slot));
-    let savings = data.savings.iter().map(|s| entry(s.id, WalletKind::Savings, &s.name, s.color_slot));
-    debit.chain(credit).chain(savings).collect()
+    let card = |id, kind, name: &str, color, plain: bool| WalletEntry {
+        design: card_design(name, kind).filter(|_| !plain),
+        ..entry(id, kind, name, color)
+    };
+    let debit = data.debit_accounts.iter().map(|a| card(a.id, WalletKind::Debit, &a.name, a.color_slot, a.plain_card));
+    let credit = |later: bool, kind| {
+        data.cards.iter().filter(move |c| c.pay_later == later).map(move |c| card(c.id, kind, &c.name, c.color_slot, c.plain_card))
+    };
+    let savings = |held: bool, kind| {
+        data.savings.iter().filter(move |s| s.security_deposit == held).map(move |s| entry(s.id, kind, &s.name, s.color_slot))
+    };
+    debit
+        .chain(credit(false, WalletKind::Credit))
+        .chain(credit(true, WalletKind::PayLater))
+        .chain(savings(false, WalletKind::Savings))
+        .chain(savings(true, WalletKind::Deposit))
+        .chain(data.loans.iter().map(|l| entry(l.id, WalletKind::Loan, &l.name, l.color_slot)))
+        .collect()
 }
 
 /// Transactions that used this account (as the card, savings account or
@@ -53,7 +96,8 @@ impl AppData {
         let debit = self.debit_accounts.iter_mut().map(|a| (a.id, &mut a.color_slot));
         let credit = self.cards.iter_mut().map(|c| (c.id, &mut c.color_slot));
         let savings = self.savings.iter_mut().map(|s| (s.id, &mut s.color_slot));
-        debit.chain(credit).chain(savings)
+        let loans = self.loans.iter_mut().map(|l| (l.id, &mut l.color_slot));
+        debit.chain(credit).chain(savings).chain(loans)
     }
 
     /// Gives every account without a colour the least-used one, in wallet
@@ -130,13 +174,36 @@ mod tests {
     }
 
     #[test]
-    fn wallet_lists_debit_then_credit_then_savings() {
+    fn wallet_lists_debit_then_credit_and_savings_are_piggy_banks() {
         let mut data = AppData::default();
         let visa = card(&mut data, "Visa");
         let fund = data.add_savings("Emergency fund", 0).unwrap();
         let bpi = debit(&mut data, "BPI");
         let order: Vec<(u64, WalletKind)> = wallet(&data).iter().map(|e| (e.id, e.kind)).collect();
-        assert_eq!(order, vec![(bpi, WalletKind::Debit), (visa, WalletKind::Credit), (fund, WalletKind::Savings)]);
+        assert_eq!(order, vec![(bpi, WalletKind::Debit), (visa, WalletKind::Credit)]);
+        assert_eq!(piggy_banks(&data).iter().map(|e| e.id).collect::<Vec<_>>(), [fund]);
+    }
+
+    #[test]
+    fn accounts_at_a_debit_cards_bank_are_inside_it() {
+        let mut data = AppData::default();
+        let (mari, union) = (debit(&mut data, "Maribank Debit"), debit(&mut data, "UnionBank Debit"));
+        let held = data.add_savings("UnionBank", 1_950_000).unwrap();
+        data.set_security_deposit(held, true).unwrap();
+        let banko = data.add_savings("Banko Savings", 0).unwrap();
+        let time = data.add_savings("Maribank Time Deposit", 0).unwrap();
+        let goal = data.add_savings("UnionBank goals", 0).unwrap();
+        let ids = |list: Vec<WalletEntry>| list.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(wallet(&data)), [mari, union]);
+        // Savings are piggy banks wherever they are; a deposit never is.
+        assert_eq!(ids(piggy_banks(&data)), [banko, time, goal]);
+        assert_eq!(ids(inside_card(&data, mari)), [time]);
+        assert_eq!(ids(inside_card(&data, union)), [goal, held]);
+        assert_eq!(all_accounts(&data).len(), 6);
+        // Without the debit card the deposit is back in the row, and nothing is lost.
+        data.delete_debit(union).unwrap();
+        assert_eq!(ids(wallet(&data)), [mari, held]);
+        assert_eq!(ids(piggy_banks(&data)), [banko, time, goal]);
     }
 
     #[test]

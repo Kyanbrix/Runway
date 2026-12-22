@@ -27,6 +27,9 @@ pub enum Icon {
     Chart,
     Card,
     PiggyBank,
+    Eye,
+    EyeOff,
+    Lock,
     Flag,
     Repeat,
     Wallet,
@@ -39,6 +42,8 @@ pub enum Icon {
     Pie,
     Phone,
     Exchange,
+    Import,
+    Trend,
 }
 
 impl Icon {
@@ -109,6 +114,17 @@ impl Icon {
             Icon::Table => &["M3 5h18v14H3z", "M3 10h18", "M3 15h18", "M9 5v14"],
             Icon::Chart => &["M3 3v18h18", "M7 15l4-4 3 3 5-6"],
             Icon::Card => &["M3 6h18v12H3z", "M3 10h18", "M7 15h4"],
+            Icon::Eye => &["M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"],
+            Icon::EyeOff => &[
+                "M10.6 5.1A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-2.4 3.3",
+                "M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a10.5 10.5 0 0 0 5.4-1.6",
+                "M9.9 9.9a3 3 0 0 0 4.2 4.2",
+                "M3 3l18 18",
+            ],
+            Icon::Lock => &[
+                "M5 11h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z",
+                "M8 11V7a4 4 0 0 1 8 0v4",
+            ],
             Icon::PiggyBank => &[
                 "M19 9.5c1 .4 2 1.4 2 2.5h-1.5c-.4 1.3-1.2 2.4-2.3 3.2V18h-3v-1.6a8 8 0 0 1-3.4 0V18h-3v-2.6C6.4 14.4 5.5 13 5.5 11.5 5.5 8.5 8.6 6 12.5 6c1.6 0 3.1.4 4.3 1.2L19 6z",
                 "M15.5 10h.01",
@@ -122,6 +138,8 @@ impl Icon {
                 "M14 14h6v6h-6z",
             ],
             Icon::Repeat => &["M17 2l4 4-4 4", "M3 11V9a3 3 0 0 1 3-3h15", "M7 22l-4-4 4-4", "M21 13v2a3 3 0 0 1-3 3H3"],
+            Icon::Trend => &["M3 17l6-6 4 4 8-8", "M15 7h6v6"],
+            Icon::Import => &["M12 3v12", "M7 10l5 5 5-5", "M4 20h16"],
             Icon::Exchange => &["M4 8h15", "M15 4l4 4-4 4", "M20 16H5", "M9 12l-4 4 4 4"],
             Icon::ArrowDown => &["M12 5v14", "M19 12l-7 7-7-7"],
             Icon::ArrowUp => &["M12 19V5", "M5 12l7-7 7 7"],

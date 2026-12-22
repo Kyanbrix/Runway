@@ -23,10 +23,17 @@ pub struct DebitAccount {
     /// semi-monthly pay). The monthly salary is split evenly between them.
     #[serde(default)]
     pub paydays: Vec<u8>,
+    /// Paydays from this day on only count once the salary is confirmed (see
+    /// `salary`). `None` until [`AppData::ask_for_salaries`].
+    #[serde(default)]
+    pub confirm_salary_from: Option<NaiveDate>,
     /// Card colour on the wallet, 0..`wallet::WALLET_COLORS`. Filled in on
     /// load for accounts saved before colours existed.
     #[serde(default)]
     pub color_slot: Option<u8>,
+    /// Shown in its colour instead of as the bank's real card (`card_design`).
+    #[serde(default)]
+    pub plain_card: bool,
     /// A bank account or an e-wallet (GCash, Maya). Both work the same way.
     #[serde(default)]
     pub kind: AccountKind,
@@ -58,7 +65,10 @@ pub struct DebitStatus {
     pub month_in: i64,
     /// Money out during the month being viewed (purchases, card bills, savings).
     pub month_out: i64,
+    /// The latest day the next salary is expected.
     pub next_payday: Option<NaiveDate>,
+    /// The earliest, when it can come sooner.
+    pub payday_from: Option<NaiveDate>,
     /// Salary arriving on each payday.
     pub payday_amount: i64,
     pub kind: AccountKind,
@@ -66,7 +76,7 @@ pub struct DebitStatus {
 
 impl DebitAccount {
     /// +amount for money in, -amount for money out, 0 if the transaction doesn't touch it.
-    fn flow(&self, t: &Transaction) -> i64 {
+    pub(crate) fn flow(&self, t: &Transaction) -> i64 {
         if t.kind == TxKind::Move {
             let out = if t.debit == Some(self.id) { -t.amount } else { 0 };
             let into = if t.account == Some(self.id) { t.amount } else { 0 };
@@ -76,18 +86,22 @@ impl DebitAccount {
             return 0;
         }
         match t.kind {
-            TxKind::Income | TxKind::SavingsWithdrawal => t.amount,
-            TxKind::Expense | TxKind::CardPayment | TxKind::SavingsDeposit | TxKind::Move => -t.amount,
+            TxKind::Income | TxKind::SavingsWithdrawal | TxKind::LoanReceived => t.amount,
+            TxKind::Expense | TxKind::CardPayment | TxKind::SavingsDeposit | TxKind::LoanPayment | TxKind::Move => -t.amount,
         }
     }
 
     /// Whether a transaction happened after the balance was last set.
     fn after_balance(&self, t: &Transaction) -> bool {
-        t.date > self.balance_date || (t.date == self.balance_date && t.id >= self.balance_from_id)
+        // A bank statement's rows from the day the balance was set are taken
+        // to be in it already: both come from the bank.
+        t.date > self.balance_date
+            || (t.date == self.balance_date && t.id >= self.balance_from_id && t.bank_ref.is_none())
     }
 
-    /// Salary deposits that land on paydays in `(from, to]`.
-    fn salary_between(&self, salary: i64, from: NaiveDate, to: NaiveDate) -> i64 {
+    /// Salary counted by date alone, on paydays in `(from, to]`.
+    fn salary_between(&self, data: &AppData, from: NaiveDate, to: NaiveDate) -> i64 {
+        let salary = data.settings.salary;
         if self.paydays.is_empty() || salary <= 0 || to <= from {
             return 0;
         }
@@ -96,7 +110,7 @@ impl DebitAccount {
         let mut month = YearMonth::of(from);
         while month <= YearMonth::of(to) {
             for (i, day) in self.payday_days(month).into_iter().enumerate() {
-                if day > from && day <= to {
+                if day > from && day <= to && self.counted_by_date(day) && data.salary_receipt(month, i).is_none() {
                     total += per[i];
                 }
             }
@@ -107,14 +121,14 @@ impl DebitAccount {
 
     /// Payday dates in a month, in order. Two paydays that fall on the same
     /// date in a short month still count twice.
-    fn payday_days(&self, month: YearMonth) -> Vec<NaiveDate> {
+    pub(crate) fn payday_days(&self, month: YearMonth) -> Vec<NaiveDate> {
         let mut days: Vec<u8> = self.paydays.clone();
         days.sort_unstable();
         days.into_iter().map(|d| month.day(d as u32)).collect()
     }
 
     /// The salary split across paydays; the first one takes any odd centavo.
-    fn payday_amounts(&self, salary: i64) -> Vec<i64> {
+    pub(crate) fn payday_amounts(&self, salary: i64) -> Vec<i64> {
         let n = self.paydays.len().max(1) as i64;
         let base = salary / n;
         (0..n).map(|i| if i == 0 { base + salary % n } else { base }).collect()
@@ -137,10 +151,28 @@ pub fn debit_balance_on(data: &AppData, account: &DebitAccount, date: NaiveDate)
     let flows: i64 = data
         .transactions
         .iter()
-        .filter(|t| t.date <= date && account.after_balance(t))
+        .filter(|t| !data.balances_fixed() && t.date <= date && account.after_balance(t))
         .map(|t| account.flow(t))
         .sum();
-    account.balance + flows + account.salary_between(data.settings.salary, account.balance_date, date)
+    let received: i64 = data
+        .salary_receipts
+        .iter()
+        .filter(|r| r.account == account.id && r.date <= date && !r.in_balance)
+        .filter(|r| r.date > account.balance_date || (r.date == account.balance_date && r.id >= account.balance_from_id))
+        .map(|r| r.amount)
+        .sum();
+    account.balance + flows + received + account.salary_between(data, account.balance_date, date)
+}
+
+/// The balance to count on for a day ahead: adds the salary expected by then.
+pub fn debit_balance_expected(data: &AppData, account: &DebitAccount, today: NaiveDate, date: NaiveDate) -> i64 {
+    let coming: i64 = data
+        .unconfirmed_salaries(YearMonth::of(date).next())
+        .iter()
+        .filter(|s| s.account == account.id && s.latest >= today && s.latest <= date && date > today)
+        .map(|s| s.amount)
+        .sum();
+    debit_balance_on(data, account, date) + coming
 }
 
 pub fn debit_status(data: &AppData, account: &DebitAccount, today: NaiveDate, month: YearMonth) -> DebitStatus {
@@ -156,14 +188,22 @@ pub fn debit_status(data: &AppData, account: &DebitAccount, today: NaiveDate, mo
     // A report of the month's activity, independent of when the balance was last set.
     let month_end = month.day(month.days()).min(today);
     let before_month = month.first_day().pred_opt().unwrap_or(month.first_day());
-    month_in += account.salary_between(data.settings.salary, before_month, month_end);
+    month_in += account.salary_between(data, before_month, month_end);
+    month_in += data
+        .salary_receipts
+        .iter()
+        .filter(|r| r.account == account.id && month.contains(r.date) && r.date <= today)
+        .map(|r| r.amount)
+        .sum::<i64>();
+    let next = data.next_salary(today).filter(|s| s.account == account.id);
     DebitStatus {
         account_id: account.id,
         name: account.name.clone(),
         balance: debit_balance_on(data, account, today),
         month_in,
         month_out,
-        next_payday: account.next_payday(today),
+        next_payday: next.map(|s| s.latest).or_else(|| account.next_payday(today)),
+        payday_from: next.filter(|s| s.earliest < s.latest).map(|s| s.earliest),
         payday_amount: account.payday_amounts(data.settings.salary).first().copied().unwrap_or(0),
         kind: account.kind,
     }
@@ -210,7 +250,9 @@ impl AppData {
             balance_date: as_of,
             balance_from_id,
             paydays,
+            confirm_salary_from: None,
             color_slot: None,
+            plain_card: false,
             kind: input.kind,
         });
         self.assign_wallet_colors();
@@ -229,10 +271,12 @@ impl AppData {
         if self.debit_account(id).is_none() {
             return Err(DataError::NotFound);
         }
+        let asking_from = self.debit_account(id).and_then(|a| a.confirm_salary_from);
         if !paydays.is_empty() {
             self.clear_paydays();
         }
         let acct = self.debit_accounts.iter_mut().find(|a| a.id == id).expect("checked above");
+        acct.confirm_salary_from = asking_from.filter(|_| !paydays.is_empty());
         acct.name = name;
         acct.paydays = paydays;
         acct.kind = input.kind;
@@ -243,6 +287,7 @@ impl AppData {
     fn clear_paydays(&mut self) {
         for a in self.debit_accounts.iter_mut() {
             a.paydays.clear();
+            a.confirm_salary_from = None;
         }
     }
 
@@ -273,6 +318,9 @@ impl AppData {
         self.drop_empty_moves();
         for s in self.subscriptions.iter_mut().filter(|s| s.debit == Some(id)) {
             s.debit = None;
+        }
+        for a in self.savings.iter_mut().filter(|a| a.debit == Some(id)) {
+            a.debit = None;
         }
         Ok(())
     }

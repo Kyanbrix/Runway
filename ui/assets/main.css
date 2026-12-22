@@ -304,21 +304,10 @@ select { cursor: pointer; }
 .seg-opt.on { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.12); }
 :root[data-theme="dark"] .seg-opt.on { background: var(--accent-soft); color: var(--accent); }
 .segmented.small .seg-opt { padding: 4px 11px; font-size: 14px; }
-/* The + form's Expense · Income · Send · Move: equal parts, full width. */
-.segmented.four { display: flex; width: 100%; }
-.segmented.four .seg-opt { flex: 1; min-width: 0; justify-content: center; gap: 5px; padding: 7px 6px; }
-@media (max-width: 460px) { .segmented.four .seg-opt svg { display: none; } }
-
-/* ---------- Month switcher ---------- */
-
-.month-switcher { display: flex; align-items: center; gap: 4px; }
-.month-label {
-  min-width: 9.5em;
-  text-align: center;
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
+/* The + form's Expense · Income · Send · Move · ATM, full width. */
+.segmented.five { display: flex; width: 100%; }
+.segmented.five .seg-opt { flex: 1 1 auto; min-width: 0; justify-content: center; gap: 5px; padding: 7px 4px; }
+@media (max-width: 460px) { .segmented.five .seg-opt svg { display: none; } }
 
 /* ---------- Hero band ---------- */
 
@@ -342,6 +331,70 @@ select { cursor: pointer; }
 }
 .hero-figure.negative { color: #ffb4a0; }
 .hero-note { color: var(--hero-ink-2); max-width: 36ch; }
+
+.btn.link.delete-month { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--critical-text); font-size: 14px; }
+
+/* Did your salary arrive? */
+.salary-ask { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px 16px; }
+.salary-ask-text { color: var(--ink-2); }
+.salary-ask-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.salary-check { display: flex; align-items: flex-start; gap: 10px; }
+.salary-check input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); }
+@media (max-width: 1100px) { .salary-ask { grid-template-columns: auto minmax(0, 1fr); } .salary-ask-actions { grid-column: 1 / -1; } }
+
+/* Can I spend today? */
+.hero.today { align-items: start; }
+.today-answer { font-size: clamp(30px, 4vw, 42px); line-height: 1.1; font-weight: 800; letter-spacing: -0.03em; margin: 6px 0 10px; }
+.today-answer.negative { color: #ffb4a0; }
+.hero.today .hero-note { max-width: 42ch; font-size: 16px; }
+.today-money { grid-row: span 2; min-width: 0; }
+.today-money h2 { margin: 0 0 4px; font-size: inherit; }
+.today-money ul { list-style: none; margin: 0; padding: 0; }
+.money-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 12px; align-items: start; padding: 11px 0; border-top: 1px solid var(--hero-track); }
+.money-row:first-child { border-top: 0; }
+.money-row > svg { margin-top: 2px; color: var(--hero-fill); }
+.money-row.no > svg, .money-row.no .money-verdict { color: #ffb4a0; }
+.money-name { font-weight: 650; overflow-wrap: anywhere; }
+.money-kind { margin-left: 8px; font-size: 13px; font-weight: 500; color: var(--hero-ink-2); white-space: nowrap; }
+.money-note { font-size: 14px; color: var(--hero-ink-2); }
+.money-verdict { font-size: 14px; font-weight: 650; color: var(--hero-fill); white-space: nowrap; }
+.today-advice { grid-column: 1 / -1; padding: 16px 18px; border-radius: 14px; background: rgba(255, 255, 255, 0.08); }
+.advice-label { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 650; color: var(--hero-fill); }
+.advice-busy { margin-left: auto; font-weight: 450; color: var(--hero-ink-2); }
+.advice-text { margin-top: 6px; font-size: 16px; max-width: 75ch; text-wrap: pretty; }
+.advice-note { margin-top: 8px; font-size: 13px; color: var(--hero-ink-2); }
+
+@media (max-width: 860px) {
+  .today-money { grid-row: auto; }
+  /* The advice comes before the month's bar. */
+  .hero.today .pace { order: 1; }
+}
+
+/* Pull down to refresh (touch screens). */
+html { overscroll-behavior-y: contain; }
+.pull-badge {
+  position: fixed;
+  top: calc(-52px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink-3);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
+  transition: transform 220ms ease;
+  pointer-events: none;
+}
+.pull-badge:not(.held, .busy) { visibility: hidden; transition: transform 220ms ease, visibility 0s 220ms; }
+.pull-badge.held { transition: none; }
+.pull-badge.ready { color: var(--accent); border-color: var(--accent); }
+.pull-icon { display: grid; }
+/* A finger can pull; a mouse needs something to click. */
+@media (hover: none) and (pointer: coarse) { .mouse-only { display: none; } }
 
 .pace { display: grid; gap: 10px; }
 .pace-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -384,7 +437,6 @@ select { cursor: pointer; }
   display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   font-size: 14px; color: var(--hero-ink-2);
 }
-.pace-sentence { font-weight: 550; }
 
 /* ---------- Figures strip ---------- */
 
@@ -645,7 +697,7 @@ select { cursor: pointer; }
 .day-groups { display: grid; gap: 14px; }
 .day-group { padding: 12px 14px; }
 .day-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0 8px 6px; }
-.day-head h2 { font-size: 14.5px; font-weight: 700; }
+.day-head h2, .day-head h3 { font-size: 14.5px; font-weight: 700; }
 .day-head span { font-size: 13.5px; color: var(--ink-2); }
 
 /* ---------- Budgets ---------- */
@@ -1372,7 +1424,7 @@ select { cursor: pointer; }
 .settings-group code { overflow-wrap: anywhere; }
 
 
-/* ---------- Wallet (Cards & savings) ---------- */
+/* ---------- Wallet (Cards) ---------- */
 
 
 /* The page's own gap spaces its sections; the note's margin would double it. */
@@ -1417,27 +1469,103 @@ select { cursor: pointer; }
   text-align: left;
   cursor: pointer;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.18), 0 10px 24px -14px rgb(0 0 0 / 0.55);
-  transition: box-shadow 160ms ease, transform 160ms ease;
+  /* Leans towards the pointer; WALLET_TILT_JS sets the angles and the light. */
+  transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transition: box-shadow 200ms ease, transform 200ms ease-out;
 }
+/* Text stays above the engraving and the foil. */
+.wallet-card > span { position: relative; z-index: 1; pointer-events: none; }
+.wc-pick { position: absolute; inset: 0; z-index: 0; padding: 0; border: 0; border-radius: inherit; background: none; cursor: pointer; outline: none; }
+/* Foil: a band of colour that crosses the card when it's picked, and follows
+   the pointer while it's touched. */
+.wallet-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 32%, rgb(255 170 210 / 0.55) 42%, rgb(255 240 170 / 0.6) 48%, rgb(150 240 225 / 0.6) 54%, rgb(170 185 255 / 0.55) 60%, transparent 70%);
+  background-size: 300% 100%;
+  background-position: calc(100% - var(--mx, 0%)) 0;
+  mix-blend-mode: soft-light;
+  opacity: 0;
+  transition: opacity 200ms ease;
+  pointer-events: none;
+}
+.wallet-card.lit::before { opacity: 1; }
+.wallet-card.on:not(.lit)::before { animation: foil-sweep 1100ms ease-out 120ms; }
+@keyframes foil-sweep {
+  from { opacity: 1; background-position: 100% 0; }
+  80% { opacity: 1; }
+  to { opacity: 0; background-position: 0% 0; }
+}
+/* The light on the card, and its bevelled edge. */
 .wallet-card::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: radial-gradient(120% 90% at 100% 0%, rgb(255 255 255 / 0.2), transparent 55%);
+  border-radius: inherit;
+  background: radial-gradient(120% 90% at var(--mx, 100%) var(--my, 0%), rgb(255 255 255 / 0.2), transparent 55%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.32), inset 0 0 0 1px rgb(255 255 255 / 0.1);
   pointer-events: none;
 }
-.wallet-card:hover { transform: translateY(-2px); }
+/* Banknote engraving, turning a little as its card is picked. */
+.wc-rosette {
+  position: absolute;
+  right: -78px;
+  top: -52px;
+  width: 236px;
+  height: 236px;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 0.55;
+  opacity: 0.2;
+  transform: rotate(-24deg);
+  transition: transform 1000ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 400ms ease;
+  pointer-events: none;
+}
+.wallet-card.on .wc-rosette { transform: none; opacity: 0.34; }
+.wc-chip { position: absolute; right: 20px; top: 51px; width: 40px; height: 30px; pointer-events: none; }
+.wc-chip rect { fill: #e3c983; stroke: #b3934a; }
+.wc-chip path { fill: none; stroke: #8f7332; stroke-width: 1; }
+.wallet-card:has(.wc-chip) .wc-name { padding-right: 52px; }
+/* A bank's real card (card_art.rs): the drawing has the logo, chip and network
+   mark, so the kind goes top right and the figures sit in the lower left. */
+.wc-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; user-select: none; }
+.wallet-card.real { padding-bottom: 12px; }
+.wallet-card.real .wc-top { justify-content: flex-start; flex-direction: row-reverse; min-height: 20px; }
+.wallet-card.real .wc-kind { padding: 1px 9px; border-radius: 999px; background: rgb(0 0 0 / 0.55); color: #fff; font-size: 12px; }
+.wallet-card.real .wc-kind svg, .wallet-card.real .wc-kind:has(~ .wc-badge) { display: none; }
+.wallet-card.real .wc-name { margin-top: auto; font-size: 14px; }
+.wallet-card.real .wc-money { margin-top: 0; }
+.wallet-card.real .wc-caption { line-height: 1.2; }
+.wallet-card.real .wc-foot { margin-top: 3px; padding-right: 22%; line-height: 1.25; }
+.wallet-card.real .wc-bar { margin: 6px 22% 0 0; }
+.wallet-card.real .wc-kind, .wallet-card.real .wc-caption, .wallet-card.real .wc-foot { opacity: 1; }
+.wallet-card.dark { color: #1d0f08; }
+.wallet-card.dark .wc-bar { background: rgb(0 0 0 / 0.2); }
+.wallet-card.dark .wc-bar-fill { background: currentColor; }
+/* The row slides in when the page opens. Not the cards one by one: moving a
+   card moves where the row snaps to, and it stays off centre. */
+@keyframes deal { from { opacity: 0; translate: 70px 0; } }
+.wallet-track { animation: deal 420ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
 .wallet-card.on { box-shadow: 0 0 0 3px var(--page), 0 0 0 5px var(--accent), 0 10px 24px -14px rgb(0 0 0 / 0.55); }
-.wallet-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.wallet-card:focus-visible, .wallet-card:has(.wc-pick:focus-visible) { outline: 2px solid var(--focus); outline-offset: 4px; }
 .wc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; }
 .wc-kind { display: inline-flex; align-items: center; gap: 6px; opacity: 0.9; }
 .wc-badge { padding: 2px 9px; border-radius: 999px; background: #fff; color: #b3261e; font-size: 12px; font-weight: 750; }
 .wc-name { margin-top: 8px; font-size: 16px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wc-amount { margin-top: auto; font-size: 26px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; }
+.wc-money { display: flex; align-items: center; gap: 4px; margin-top: auto; }
+.wc-amount { font-size: 26px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; }
+/* Hides the balance. Bigger to tap than it looks. */
+.wc-eye { position: relative; display: grid; place-items: center; flex: none; width: 30px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: none; color: inherit; cursor: pointer; pointer-events: auto; }
+.wc-eye::after { content: ""; position: absolute; inset: -8px -10px -8px -4px; }
+.wc-eye:hover { background: rgb(127 127 127 / 0.3); }
+.wc-eye:focus-visible { outline: 2px solid currentColor; outline-offset: 0; }
+.wc-bar.blank { visibility: hidden; }
 .wc-caption { font-size: 13px; opacity: 0.85; }
 .wc-bar { display: block; height: 4px; margin-top: 8px; border-radius: 999px; background: rgb(255 255 255 / 0.28); overflow: hidden; }
 .wc-bar-fill { display: block; height: 100%; border-radius: inherit; background: #fff; }
 .wc-foot { min-height: 17px; margin-top: 6px; font-size: 12.5px; opacity: 0.88; }
+.wc-line { display: block; }
 
 /* Card colours: dark enough for white text in both themes. */
 .finish-0 { background: linear-gradient(135deg, #0b5444, #1d8668); color: #fff; }
@@ -1462,7 +1590,7 @@ select { cursor: pointer; }
 .wallet-add::after { display: none; }
 .wallet-add:hover { color: var(--ink); border-color: var(--ink-3); }
 
-.wallet-dots { display: flex; justify-content: center; gap: 2px; margin-top: -10px; }
+.wallet-dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; margin-top: -10px; }
 .wallet-dot { position: relative; width: 22px; height: 22px; padding: 0; border: 0; background: transparent; cursor: pointer; }
 .wallet-dot::before {
   content: "";
@@ -1515,6 +1643,48 @@ select { cursor: pointer; }
 .wallet-details .inline-alert { margin: 0; }
 .wallet-details .inline-alert.warning { align-items: flex-start; line-height: 1.4; }
 .wallet-details .inline-alert svg { flex: none; margin-top: 2px; }
+
+/* Savings and deposits inside their bank's debit card. */
+.inside { padding-top: 14px; border-top: 1px solid var(--grid); }
+.inside-title { margin: 0; font-size: 15px; font-weight: 700; }
+.inside-list { list-style: none; margin: 4px 0 0; padding: 0; }
+.inside-item + .inside-item { border-top: 1px solid var(--grid); }
+.inside-row { display: flex; align-items: center; gap: 4px; }
+.inside-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 4px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.inside-main:hover { background: var(--panel-2); }
+.inside-main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.inside-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; }
+.inside-text { display: grid; gap: 2px; min-width: 0; }
+.inside-name { font-weight: 650; overflow-wrap: anywhere; }
+.inside-what { font-size: 13px; color: var(--ink-2); }
+.inside-amount { font-weight: 700; white-space: nowrap; }
+.inside-chevron { display: grid; color: var(--ink-3); transition: transform 160ms ease; }
+.inside-chevron.open { transform: rotate(90deg); }
+@media (max-width: 760px) {
+  /* The balance goes under the name, which needs the width. */
+  .inside-main { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 4px; }
+  .inside-icon, .inside-chevron { grid-row: 1 / span 2; }
+  .inside-chevron { grid-column: 3; }
+  .inside-amount { grid-column: 2; grid-row: 2; }
+}
+.inside-body { display: grid; gap: 14px; padding: 4px 4px 16px; }
+.inside-activity { display: flex; align-items: center; justify-content: space-between; }
+.inside-activity h4 { margin: 0; font-size: 14px; font-weight: 650; }
 
 /* Money in / out for the month, side by side. */
 .flow-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -1604,6 +1774,8 @@ select { cursor: pointer; }
 
 .color-picker { display: flex; flex-wrap: wrap; gap: 10px; }
 .color-swatch { width: 44px; height: 28px; padding: 0; border: 0; border-radius: 6px; cursor: pointer; }
+.color-swatch.real { overflow: hidden; background: none; }
+.color-swatch.real img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .color-swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
 .color-swatch:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
 
@@ -1614,8 +1786,15 @@ select { cursor: pointer; }
   .wallet-track { gap: 12px; padding-inline: 28px; scroll-padding-inline: 28px; }
   /* 100% of the row inside its padding, so the neighbours peek in by the padding. */
   .wallet-card { flex-basis: 100%; max-width: 400px; }
-  .wallet-card:hover { transform: none; }
   .wallet-card.on { box-shadow: 0 1px 2px rgb(0 0 0 / 0.18), 0 10px 24px -14px rgb(0 0 0 / 0.55); }
+  /* Cards grow into place as they're swiped to the middle. */
+  @supports (animation-timeline: view(inline)) {
+    .wallet-card { animation: swipe-depth linear both; animation-timeline: view(inline); }
+  }
+}
+@keyframes swipe-depth {
+  0%, 100% { scale: 0.86; }
+  50% { scale: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1764,3 +1943,353 @@ input.fx-amount {
   .fx-sides { grid-template-columns: 1fr; }
   .fx-swap { justify-self: center; margin: 0; transform: rotate(90deg); }
 }
+
+/* Stocks: the market list and one stock's details. Rises and falls carry
+   a sign as well as a colour. */
+.stocks-page .up, .stock-details .up { color: var(--good-text); }
+.stocks-page .down, .stock-details .down { color: var(--critical-text); }
+.stock-tools { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 12px; }
+.stock-search { flex: 1 1 240px; }
+.stock-sort { display: grid; gap: 6px; }
+.stock-sort select { width: auto; min-width: 170px; }
+.stock-filters { margin-bottom: 14px; }
+.stock-filters .chip-note { margin-left: 2px; }
+.stock-table-wrap { overflow-x: auto; }
+.stock-table { width: 100%; }
+.stock-tr { cursor: pointer; }
+.stock-tr:hover td { background: var(--panel-2); }
+.stock-open {
+  display: grid; gap: 1px; padding: 0; border: 0; background: none; color: var(--ink);
+  text-align: left; cursor: pointer; min-width: 0; max-width: 100%;
+}
+.stock-symbol { font-weight: 750; letter-spacing: 0.01em; }
+.stock-name { font-size: 13px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 34ch; }
+.stock-count { margin-top: 10px; }
+.stock-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px; font-size: 13px; color: var(--ink-3); }
+.stock-foot .btn.link { margin-left: 8px; }
+.stock-details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.stock-company { color: var(--ink-2); margin-top: -6px; }
+.stock-quote { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.stock-price { font-size: 30px; font-weight: 750; letter-spacing: -0.02em; }
+.stock-change { font-weight: 650; }
+.stock-loading { font-size: 13px; }
+@media (max-width: 760px) {
+  .stock-volume { display: none; }
+  .stock-name { max-width: 18ch; }
+}
+
+/* ---------- Statement import ---------- */
+
+.head-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; }
+.file-pick {
+  display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 10px 14px;
+  border: 1px dashed var(--axis); border-radius: var(--r-md); background: var(--panel-2);
+  font-weight: 600; cursor: pointer; position: relative;
+}
+.file-pick:hover { border-color: var(--accent); }
+.file-pick:focus-within { outline: 2px solid var(--focus); }
+.file-pick svg { flex: none; color: var(--accent); }
+.file-name { min-width: 0; overflow-wrap: anywhere; }
+.import-summary { margin-bottom: 6px; }
+.import-summary ~ .field-hint { margin-top: 4px; }
+.import-summary ~ .inline-alert { margin: 10px 0 0; align-items: flex-start; }
+.import-summary ~ .inline-alert svg { flex: none; margin-top: 2px; }
+.import-check { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--good-text); }
+.import-list { list-style: none; margin: 14px 0 0; padding: 0; border-block: 1px solid var(--grid); }
+.import-row { display: grid; gap: 8px; padding: 12px 2px; }
+.import-row + .import-row { border-top: 1px solid var(--grid); }
+.import-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; cursor: pointer; }
+.import-main input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.import-text { display: grid; min-width: 0; }
+.import-title { font-weight: 600; overflow-wrap: anywhere; }
+.import-as { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding-left: 30px; }
+.import-as select { width: auto; max-width: 100%; min-width: 200px; min-height: 36px; margin-left: auto; }
+.import-as .tag { flex: 0 1 auto; min-width: 0; margin: 0; border-radius: var(--r-sm); }
+.import-row.off .import-title, .import-row.off .tx-amount { color: var(--ink-3); }
+.import-actions { position: sticky; bottom: -20px; margin-inline: -24px; padding: 14px 24px 20px; margin-bottom: -20px; background: var(--panel); border-top: 1px solid var(--grid); align-items: center; }
+.import-list + .import-actions { margin-top: 0; }
+@media (max-width: 760px) {
+  .import-as select { min-width: 0; flex: 1 1 180px; min-height: 44px; }
+  .import-actions .push-left { grid-column: 1 / -1; }
+}
+@media (min-width: 761px) {
+  .import-row { grid-template-columns: minmax(0, 1fr) 190px; align-items: center; gap: 16px; }
+  .import-as { padding-left: 0; }
+  .import-as select { min-width: 0; width: 100%; }
+}
+
+/* ---------- Transactions on phones ---------- */
+
+@keyframes toast-fade { from { opacity: 0; transform: translateY(10px); } }
+.phone-only { display: none; }
+.title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.tx-month-name { margin: 6px 0 12px; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+.month-cell.all { width: 100%; margin-bottom: 12px; }
+.month-year { display: flex; align-items: center; justify-content: space-between; font-size: 18px; font-weight: 700; }
+.month-year .icon-btn { width: 44px; height: 44px; }
+.month-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+.month-cell {
+  min-height: 48px; border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--panel-2); color: var(--ink); font-weight: 600; cursor: pointer;
+}
+.month-cell:hover:not(:disabled) { border-color: var(--axis); }
+.month-cell.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.month-cell:disabled { opacity: 0.35; cursor: not-allowed; }
+@media (max-width: 760px) {
+  .wide-only { display: none; }
+  .icon-btn.phone-only { display: inline-grid; }
+  .tx-tools.phone-only { display: flex; gap: 8px; }
+  /* Full width, and at the top while a dialog is open so it never covers it. */
+  .toast { left: 18px; right: 18px; width: auto; max-width: none; transform: none; justify-content: space-between; animation-name: toast-fade; }
+  body:has(.scrim) .toast { top: calc(12px + env(safe-area-inset-top, 0px)); bottom: auto; }
+  /* Only the floating "+" is left in it. */
+  .tx-page .page-head { display: contents; }
+  .tx-page { gap: 14px; }
+  .title-row .icon-btn, .tx-tools .icon-btn { width: 44px; height: 44px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
+  .tx-tools .icon-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+  .tx-tools .icon-btn.danger { color: var(--critical-text); }
+  .tx-page .search { flex: 1 1 0; min-width: 0; min-height: 44px; }
+  .tx-page .search input { min-width: 0; text-overflow: ellipsis; }
+}
+
+/* ---------- Page title with a month or year button ---------- */
+
+.period-head { flex-wrap: nowrap; }
+.head-period { display: none; margin-top: 2px; color: var(--ink-2); font-size: 15px; }
+.period-btn { flex: none; }
+.period-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+@media (max-width: 760px) {
+  .head-period { display: block; }
+  .period-btn { width: 44px; min-height: 44px; padding: 0; color: var(--ink-2); }
+  .period-btn span { display: none; }
+}
+
+/* ---------- Savings: piggy banks ---------- */
+
+/* Glaze colours, in the same order as the card colours. */
+.pig-0 { --pig: #86d4b4; --pig-shade: #57ab8a; --pig-inner: #b9ead5; }
+.pig-1 { --pig: #a7adf3; --pig-shade: #7a80cf; --pig-inner: #cfd3fb; }
+.pig-2 { --pig: #f6a8c6; --pig-shade: #d67a9f; --pig-inner: #fccfe0; }
+.pig-3 { --pig: #a9bccd; --pig-shade: #7b91a6; --pig-inner: #d2dee8; }
+.pig-4 { --pig: #87cbef; --pig-shade: #569fc7; --pig-inner: #bfe4f8; }
+.pig-5 { --pig: #f8b397; --pig-shade: #d98563; --pig-inner: #fdd8c8; }
+.pig-6 { --pig: #c4c6c4; --pig-shade: #969a97; --pig-inner: #e3e5e3; }
+.pig-7 { --pig: #f0cf76; --pig-shade: #c9a13f; --pig-inner: #f9e7b4; }
+.pig-swatch { background: var(--pig); }
+
+.pig-total { margin-top: 2px; color: var(--ink-2); }
+/* No gaps, so the line under the piggy banks is one shelf. */
+.pig-shelf { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); row-gap: 20px; padding-top: 26px; }
+.pig-spot {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.pig-spot:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: var(--r-md); }
+.pig-stand { flex: 1; display: flex; align-items: flex-end; justify-content: center; padding-inline: 6px; border-bottom: 3px solid var(--axis); }
+.pig-alone { width: 200px; }
+.pig-alone .pig-spot { width: 100%; }
+.pig { position: relative; display: block; width: calc(min(100%, 230px) * var(--size, 1)); margin-bottom: -4px; transition: scale 120ms ease-out; transform-origin: 50% 100%; }
+/* Gives under the finger straight away. */
+.pig-spot:active .pig { scale: 1.05 0.92; }
+.pig svg { display: block; width: 100%; height: auto; overflow: visible; }
+.pig-label { display: grid; gap: 1px; justify-items: center; margin-top: 10px; padding-inline: 6px; }
+.pig-name { max-width: 100%; padding: 2px 12px; border-radius: 999px; font-weight: 600; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pig-spot.on .pig-name { background: var(--accent-soft); color: var(--accent); }
+.pig-amount { font-size: 21px; font-weight: 750; letter-spacing: -0.02em; }
+.pig-add { justify-self: center; }
+.pig-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+@media (max-width: 760px) { .pig-label { padding-inline: 2px; } .pig-name { padding-inline: 8px; font-size: 13.5px; } .pig-actions .btn { flex: 1 1 0; padding-inline: 8px; white-space: nowrap; } .pig-actions .icon { display: none; } }
+
+.pig-shadow { fill: rgb(0 0 0 / 0.22); }
+.pig-skin { fill: var(--pig); }
+.pig-far, .pig-nostril { fill: var(--pig-shade); }
+.pig-inner { fill: var(--pig-inner); }
+.pig-tail { fill: none; stroke: var(--pig-shade); stroke-width: 5; stroke-linecap: round; }
+.pig-shade { fill: var(--pig-shade); opacity: 0.45; }
+.pig-glaze { fill: none; stroke: #fff; stroke-width: 7; stroke-linecap: round; opacity: 0.7; }
+.pig-glaze-dot { fill: #fff; opacity: 0.7; }
+.pig-slot { fill: #2b2233; opacity: 0.75; }
+.pig-open circle { fill: #2b2233; }
+.pig-open .pig-glint { fill: #fff; }
+.pig-happy { opacity: 0; }
+.pig-happy path, .pig-smile { fill: none; stroke: #2b2233; stroke-width: 3; stroke-linecap: round; }
+.pig-smile { stroke-width: 2.4; }
+.pig-blush { fill: #ff6f91; opacity: 0.38; }
+.pig-coin { opacity: 0; }
+.pig-coin circle { fill: #f3c33c; }
+.pig-coin .pig-coin-rim { fill: none; stroke: #c28e12; stroke-width: 1.5; }
+.pig-coin text { fill: #8a6207; font: 800 15px var(--font); }
+.pig-says {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  bottom: 88%;
+  padding: 4px 11px;
+  border-radius: 14px 14px 14px 3px;
+  background: var(--ink);
+  color: var(--page);
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  opacity: 0;
+  animation: pig-says 1500ms ease-out;
+}
+/* After the coin is in. */
+.coin-in .pig-says { animation-delay: 560ms; }
+/* Each part turns or squashes around its own box. */
+.pig-body, .pig-ear, .pig-tail, .pig-eyes, .pig-shadow, .pig-snout, .pig-coin { transform-box: fill-box; }
+.pig-body { transform-origin: 50% 100%; }
+.pig-ear { transform-origin: 50% 90%; }
+.pig-tail { transform-origin: 100% 60%; }
+.pig-eyes, .pig-shadow, .pig-snout, .pig-coin { transform-origin: center; }
+
+.pig-eyes { animation: pig-blink 5.2s 1.6s infinite; }
+.pig-spot:nth-child(even) .pig-eyes { animation-delay: 3.4s; }
+@keyframes pig-blink { 0%, 95%, 100% { transform: none; } 97.5% { transform: scaleY(0.08); } }
+
+.coin-in .pig-open, .hop .pig-open, .wiggle .pig-open { animation: pig-eyes-off 1100ms step-end; }
+.coin-in .pig-happy, .hop .pig-happy, .wiggle .pig-happy { animation: pig-eyes-on 1100ms step-end; }
+@keyframes pig-eyes-off { 0% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes pig-eyes-on { 0% { opacity: 1; } 100% { opacity: 0; } }
+
+/* A coin drops in and the pig swallows it. */
+.coin-in .pig-coin { animation: pig-coin 620ms cubic-bezier(0.5, 0, 0.9, 0.6); }
+@keyframes pig-coin {
+  0% { opacity: 0; transform: translateY(-34px) rotate(-30deg); }
+  22% { opacity: 1; transform: translateY(-34px) rotate(-10deg); }
+  99% { opacity: 1; transform: translateY(46px) rotate(0); }
+  100% { opacity: 0; transform: translateY(46px); }
+}
+.coin-in .pig-body { animation: pig-gulp 720ms 480ms ease-out; }
+@keyframes pig-gulp {
+  20% { transform: scale(1.11, 0.86); }
+  45% { transform: scale(0.95, 1.07); }
+  68% { transform: scale(1.03, 0.97); }
+  85% { transform: scale(0.99, 1.01); }
+}
+.coin-in .pig-tail, .wiggle .pig-tail { animation: pig-wag 220ms 420ms 4 ease-in-out; }
+@keyframes pig-wag { 50% { transform: rotate(-22deg); } }
+
+/* A happy hop. */
+.hop .pig-body { animation: pig-hop 900ms cubic-bezier(0.3, 0, 0.4, 1); }
+.hop .pig-shadow { animation: pig-hop-shadow 900ms cubic-bezier(0.3, 0, 0.4, 1); }
+@keyframes pig-hop {
+  16% { transform: scale(1.1, 0.86); }
+  42% { transform: translateY(-34px) rotate(-7deg) scale(0.96, 1.05); }
+  64% { transform: scale(1.12, 0.84); }
+  80% { transform: translateY(-5px) scale(0.98, 1.03); }
+  92% { transform: scale(1.02, 0.98); }
+}
+@keyframes pig-hop-shadow { 42% { transform: scaleX(0.62); opacity: 0.5; } 64% { transform: scaleX(1.08); } }
+.hop .pig-ear.left { animation: pig-flap-left 900ms ease-in-out; }
+.hop .pig-ear.right { animation: pig-flap-right 900ms ease-in-out; }
+@keyframes pig-flap-left { 25%, 70% { transform: rotate(-20deg); } 45% { transform: rotate(14deg); } }
+@keyframes pig-flap-right { 25%, 70% { transform: rotate(20deg); } 45% { transform: rotate(-14deg); } }
+
+/* Shakes its coins and oinks. */
+.wiggle .pig-body { animation: pig-wiggle 760ms ease-in-out; }
+.wiggle .pig-snout { animation: pig-sniff 380ms 2 ease-in-out; }
+@keyframes pig-wiggle { 15%, 55% { transform: rotate(-7deg); } 35%, 75% { transform: rotate(7deg); } 90% { transform: rotate(-2deg); } }
+@keyframes pig-sniff { 50% { transform: scale(1.14); } }
+@keyframes pig-says {
+  0% { opacity: 0; transform: translateY(8px) scale(0.7); }
+  14%, 72% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: translateY(-8px); }
+}
+
+/* ---------- The lucky leprechaun (Overview) ---------- */
+
+.lucky { position: relative; }
+/* She sits on the edge of the card below, 20px away (the page's gap): the edge
+   is 75% down her picture, and her legs hang over it. */
+.lep { --w: 88px; --h: calc(var(--w) * 296 / 240); position: absolute; right: 200px; bottom: calc(-20px - var(--h) * 0.25); z-index: 3; width: var(--w); height: var(--h); }
+.lep-btn { position: relative; display: block; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; transform-origin: 40% 75%; animation: lep-land 520ms cubic-bezier(0.3, 1.5, 0.5, 1) backwards; }
+.lep-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; border-radius: var(--r-md); }
+@keyframes lep-land { from { opacity: 0; transform: translateY(-16px) scale(0.86); } }
+@media (max-width: 760px) {
+  .lep { --w: 94px; right: 56px; }
+  /* Her wish takes the title's place while she says it. */
+  .lucky .page-title { transition: opacity 180ms ease; }
+  .lucky:has(.lep-says) .page-title { opacity: 0; }
+}
+
+/* Sprite sheets of 8 frames a row: one animation runs along a row, the other
+   steps down the rows. */
+.lep-act { display: block; width: 100%; height: 100%; }
+.lep-move {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  background-repeat: no-repeat;
+  background-size: 800% calc(var(--rows) * 100%);
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.28));
+  animation: lep-cols calc(var(--time) / var(--rows)) steps(8, jump-none) var(--rows), lep-rows var(--time) steps(var(--rows), jump-none);
+}
+.lep-move.idle { --rows: 5; --time: 3400ms; animation-name: lep-idle-cols, lep-idle-rows; animation-iteration-count: infinite; }
+.lep-move.sway { --rows: 6; --time: 3600ms; }
+.lep-move.cheer { --rows: 4; --time: 2200ms; }
+.lep-move.hat { --rows: 4; --time: 2400ms; }
+.lep-move.toss { --rows: 5; --time: 2600ms; }
+@keyframes lep-cols { from { background-position-x: 0%; } to { background-position-x: 100%; } }
+@keyframes lep-rows { from { background-position-y: 0%; } to { background-position-y: 100%; } }
+@keyframes lep-idle-cols { from { background-position-x: 0%; } to { background-position-x: 100%; } }
+@keyframes lep-idle-rows { from { background-position-y: 0%; } to { background-position-y: 100%; } }
+.lep-ready { position: absolute; left: 50%; top: 50%; width: 1px; height: 1px; opacity: 0.01; background-size: 752px auto; pointer-events: none; }
+
+.lep-clover, .lep-coin { position: absolute; opacity: 0; pointer-events: none; }
+.lep-clover { left: 32%; top: 34%; width: 15px; animation: lep-clover 1500ms 420ms cubic-bezier(0.2, 0.7, 0.5, 1); }
+.lep-coin { left: 77%; top: 52%; width: 11px; animation: lep-coin 1000ms calc(700ms + var(--wait)) cubic-bezier(0.2, 0.6, 0.6, 1); }
+@keyframes lep-clover {
+  0% { opacity: 0; transform: scale(0.2); }
+  12% { opacity: 1; }
+  45% { opacity: 1; transform: translate(var(--x), var(--y)) rotate(calc(var(--turn) * 0.6)); }
+  100% { opacity: 0; transform: translate(calc(var(--x) * 1.15), calc(var(--y) + 46px)) rotate(var(--turn)) scale(0.8); }
+}
+@keyframes lep-coin {
+  0% { opacity: 1; transform: none; }
+  45% { opacity: 1; transform: translate(var(--x), var(--y)) scaleX(-1); }
+  85% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(var(--x) * 1.7), 22px); }
+}
+
+/* Room for her boots above the salary question. */
+.lucky:has(.lep) + .salary-ask { padding-top: 38px; }
+
+.lep-says {
+  position: absolute;
+  z-index: 1;
+  right: 84%;
+  top: 10px;
+  width: max-content;
+  max-width: 172px;
+  padding: 7px 12px;
+  border-radius: 14px 14px 3px 14px;
+  background: var(--ink);
+  color: var(--page);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  opacity: 0;
+  transform-origin: 100% 100%;
+  pointer-events: none;
+  animation: lep-says 4200ms ease-out;
+}
+@media (min-width: 761px) { .lep-says { max-width: 280px; } }
+@keyframes lep-says {
+  0% { opacity: 0; transform: scale(0.6); }
+  6%, 90% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: none; }
+}
+/* She keeps still, but the wish can still be read. */
+@media (prefers-reduced-motion: reduce) { .lep-says { opacity: 1; } }

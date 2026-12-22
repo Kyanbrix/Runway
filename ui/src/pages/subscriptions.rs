@@ -325,8 +325,8 @@ fn SubscriptionDialog(id: Option<u64>, on_close: EventHandler<()>) -> Element {
                     }
                     if cards.is_empty() {
                         span { class: "field-hint",
-                            "Billed to a credit card? "
-                            button { r#type: "button", class: "btn link", onclick: move |_| { on_close.call(()); store.go(Page::Accounts); }, "Add the card first" }
+                            "Billed to a credit card or pay later? "
+                            button { r#type: "button", class: "btn link", onclick: move |_| { on_close.call(()); store.go(Page::Accounts); }, "Add it first" }
                         }
                     }
                 }

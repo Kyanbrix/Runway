@@ -122,6 +122,30 @@ pub fn Settings() -> Element {
                 }
             }
 
+            section { class: "panel settings-group",
+                h2 { class: "panel-title", "Balances" }
+                label { class: "check",
+                    input {
+                        r#type: "checkbox",
+                        checked: settings.balances_fixed_from.is_none(),
+                        onchange: move |e| {
+                            let today = (store.today)();
+                            store.update(|d| d.set_balances_fixed(!e.checked(), today));
+                        },
+                    }
+                    span {
+                        "Change my balances when I add transactions"
+                        span { class: "field-hint block",
+                            if settings.balances_fixed_from.is_some() {
+                                "Off: your balances only change when you update them or confirm your salary. Transactions still count in your spending, income and yearly totals."
+                            } else {
+                                "On: new transactions change your balances. Ones dated before you last set a balance don't."
+                            }
+                        }
+                    }
+                }
+            }
+
             AccountSection {}
 
             section { class: "panel settings-group",

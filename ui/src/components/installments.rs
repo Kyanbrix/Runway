@@ -1,4 +1,4 @@
-//! Credit-card installment plans on the Cards & savings page: the list under a
+//! Credit-card installment plans on the Cards page: the list under a
 //! card's details, and the dialog that adds or edits a plan.
 
 use chrono::NaiveDate;
@@ -360,7 +360,7 @@ pub fn InstallmentDialog(card: u64, id: Option<u64>, on_close: EventHandler<()>)
                                     on_close.call(());
                                     store.ask(
                                         &pay_off_title,
-                                        "Everything still left is added to this card's current bill today, and the plan ends.",
+                                        "Everything still left is added to the current bill today, and the plan ends.",
                                         "Pay off",
                                         ConfirmAction::PayOffInstallment(pid),
                                     );

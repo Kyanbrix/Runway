@@ -10,7 +10,7 @@
 
 use chrono::{Duration, NaiveDate};
 
-use crate::model::{AppData, CreditCard, SavingsAccount, TxKind};
+use crate::model::{AppData, CreditCard, SavingsAccount, Transaction, TxKind};
 use crate::month::YearMonth;
 
 /// Typical gap between a statement closing and its payment being due.
@@ -46,6 +46,8 @@ pub struct CardStatus {
     /// Installment portions not billed yet. They aren't owed now but still
     /// use up the credit limit.
     pub on_installment: i64,
+    /// See [`CreditCard::pay_later`].
+    pub pay_later: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +57,8 @@ pub struct SavingsStatus {
     pub balance: i64,
     pub deposited: i64,
     pub withdrawn: i64,
+    /// See [`SavingsAccount::security_deposit`].
+    pub security_deposit: bool,
 }
 
 fn due_on_or_after(card: &CreditCard, date: NaiveDate) -> NaiveDate {
@@ -102,7 +106,9 @@ pub fn bill_waiting_when_added(card: &CreditCard) -> Option<(NaiveDate, NaiveDat
 /// The same check for a card that's still being filled in.
 pub fn bill_waiting_on(due_day: u8, statement_day: Option<u8>, added: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
     let card = CreditCard {
+        pay_later: false,
         color_slot: None,
+        plain_card: false,
         id: 0,
         name: String::new(),
         limit: 0,
@@ -112,6 +118,7 @@ pub fn bill_waiting_on(due_day: u8, statement_day: Option<u8>, added: NaiveDate)
         opening_balance: 0,
         opening_date: added,
         opening_billed: None,
+        opening_from_id: 0,
     };
     bill_waiting_when_added(&card)
 }
@@ -123,15 +130,20 @@ fn opening_on_bill(card: &CreditCard) -> i64 {
     card.opening_billed.unwrap_or(owed).clamp(0, owed)
 }
 
-fn counts(card: &CreditCard, date: NaiveDate) -> bool {
-    date >= card.opening_date
+/// Whether a transaction came after what's owed was last set. A statement's
+/// rows from that same day are in it already, like on a debit card.
+fn counts(data: &AppData, card: &CreditCard, t: &Transaction) -> bool {
+    (t.date > card.opening_date
+        || (t.date == card.opening_date && t.id >= card.opening_from_id && t.bank_ref.is_none()))
+        && (t.kind != TxKind::Expense || data.adds_to_owed(t))
 }
 
-/// Purchases and payments on a card from its opening date, filtered by date.
+/// Purchases and payments that change what's owed, from the day it was set,
+/// filtered by date.
 fn sums(data: &AppData, card: &CreditCard, include: impl Fn(NaiveDate) -> bool) -> (i64, i64) {
     data.transactions
         .iter()
-        .filter(|t| t.account == Some(card.id) && counts(card, t.date) && include(t.date))
+        .filter(|t| t.account == Some(card.id) && counts(data, card, t) && include(t.date))
         .fold((0, 0), |(charges, payments), t| match t.kind {
             TxKind::Expense => (charges + t.amount, payments),
             TxKind::CardPayment => (charges, payments + t.amount),
@@ -187,6 +199,7 @@ pub fn card_status(data: &AppData, card: &CreditCard, today: NaiveDate, month: Y
     let on_installment: i64 = data.installments.iter().filter(|p| p.card == card.id).map(|p| p.left()).sum();
     let used = balance + on_installment;
     CardStatus {
+        pay_later: card.pay_later,
         card_id: card.id,
         name: card.name.clone(),
         limit: card.limit,
@@ -313,6 +326,7 @@ fn bill_for(data: &AppData, card: &CreditCard, due: NaiveDate, today: NaiveDate,
         .filter(|t| {
             t.kind == TxKind::Expense
                 && t.account == Some(card.id)
+                && counts(data, card, t)
                 && t.date >= period_start
                 && t.date <= billing_date
         })
@@ -378,31 +392,46 @@ pub fn card_bills(data: &AppData, card: &CreditCard, today: NaiveDate) -> Vec<Bi
     bills
 }
 
-pub fn savings_status(data: &AppData, account: &SavingsAccount, month: YearMonth) -> SavingsStatus {
-    let (mut balance, mut deposited, mut withdrawn) = (account.opening_balance, 0, 0);
-    for t in data.transactions.iter().filter(|t| t.account == Some(account.id)) {
-        match t.kind {
-            TxKind::SavingsDeposit => {
-                balance += t.amount;
-                if month.contains(t.date) {
-                    deposited += t.amount;
-                }
-            }
-            TxKind::SavingsWithdrawal => {
-                balance -= t.amount;
-                if month.contains(t.date) {
-                    withdrawn += t.amount;
-                }
-            }
-            _ => {}
-        }
+/// What's in a savings account: the balance last set, plus what was put in and
+/// taken out since, unless balances are fixed.
+pub(crate) fn savings_balance(data: &AppData, account: &SavingsAccount) -> i64 {
+    if data.balances_fixed() {
+        return account.opening_balance;
     }
+    let since = |t: &&Transaction| match account.balance_date {
+        None => true,
+        Some(set) => t.date > set || (t.date == set && t.id >= account.balance_from_id && t.bank_ref.is_none()),
+    };
+    let moved: i64 = data
+        .transactions
+        .iter()
+        .filter(|t| t.account == Some(account.id))
+        .filter(since)
+        .map(|t| match t.kind {
+            TxKind::SavingsDeposit => t.amount,
+            TxKind::SavingsWithdrawal => -t.amount,
+            _ => 0,
+        })
+        .sum();
+    account.opening_balance + moved
+}
+
+pub fn savings_status(data: &AppData, account: &SavingsAccount, month: YearMonth) -> SavingsStatus {
+    let in_month = |kind: TxKind| -> i64 {
+        data.transactions
+            .iter()
+            .filter(|t| t.kind == kind && t.account == Some(account.id) && month.contains(t.date))
+            .map(|t| t.amount)
+            .sum()
+    };
+    let (deposited, withdrawn) = (in_month(TxKind::SavingsDeposit), in_month(TxKind::SavingsWithdrawal));
     SavingsStatus {
         account_id: account.id,
         name: account.name.clone(),
-        balance,
+        balance: savings_balance(data, account),
         deposited,
         withdrawn,
+        security_deposit: account.security_deposit,
     }
 }
 
@@ -752,6 +781,38 @@ mod tests {
             check(&data, today);
             check(&sample, today);
         }
+    }
+
+    #[test]
+    fn a_security_deposit_is_not_savings() {
+        use crate::analysis::MonthSummary;
+        use crate::wallet::{WalletKind, all_accounts};
+        let today = d(12, 20);
+        let month = YearMonth::of(today);
+        // Saved by an older version: no such field.
+        let mut json = serde_json::to_value(AppData::default()).unwrap();
+        json["savings"] = serde_json::json!([{ "id": 50, "name": "UnionBank deposit", "opening_balance": 2_000_000 }]);
+        json["next_id"] = 60.into();
+        let mut data = serde_json::from_value::<AppData>(json).unwrap().normalize();
+        assert!(data.has_savings());
+        data.set_security_deposit(50, true).unwrap();
+        assert!(!data.has_savings() && data.is_security_deposit(Some(50)));
+        let fund = data.add_savings("Fund", 100_000).unwrap();
+        let kinds: Vec<_> = all_accounts(&data).iter().map(|e| (e.id, e.kind)).collect();
+        assert_eq!(kinds, [(fund, WalletKind::Savings), (50, WalletKind::Deposit)]);
+
+        // The bank gives it back: its balance drops, and it's neither income
+        // nor money taken from savings.
+        tx(&mut data, TxKind::SavingsWithdrawal, 50, today, 500_000);
+        tx(&mut data, TxKind::SavingsDeposit, fund, today, 30_000);
+        let s = MonthSummary::compute(&data, month, today);
+        assert_eq!((s.moved_to_savings, s.taken_from_savings, s.extra_income), (30_000, 0, 0));
+        assert_eq!(savings_status(&data, data.savings_account(50).unwrap(), month).balance, 1_500_000);
+        let ai = crate::ai::snapshot(&data, today).to_string();
+        assert!(ai.contains(r#""savings_total":"#) && ai.contains("security_deposits_held_by_banks_not_usable"));
+        // Kept when the data is saved and loaded.
+        let saved = serde_json::to_string(&data).unwrap();
+        assert!(serde_json::from_str::<AppData>(&saved).unwrap().is_security_deposit(Some(50)));
     }
 
     #[test]

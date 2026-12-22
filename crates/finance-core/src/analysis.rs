@@ -71,6 +71,8 @@ pub struct MonthSummary {
     pub taken_from_savings: i64,
     /// Paid off credit cards this month (not spending).
     pub card_payments: i64,
+    /// Loan payments made or due this month, set aside from the plan.
+    pub loan_payments: i64,
     /// Fixed payments per day: large one-offs (rent, tuition…), subscription
     /// charges and installment portions. They're counted on the day they're paid instead of being spread
     /// across the month, and left out of day-to-day spending.
@@ -100,7 +102,7 @@ impl MonthSummary {
         for c in data.upcoming_portions(month, today) {
             upcoming_daily[(c.date.day() - 1) as usize] += c.amount;
         }
-        let salary = data.settings.salary;
+        let salary = data.salary_for(month);
         let month_income: i64 = salary
             + data
                 .transactions
@@ -108,7 +110,8 @@ impl MonthSummary {
                 .filter(|t| t.kind == TxKind::Income && month.contains(t.date))
                 .map(|t| t.amount)
                 .sum::<i64>();
-        let plan = month_income - month_income * data.settings.savings_goal_pct as i64 / 100;
+        let loan_payments = data.loan_reserve(month, today);
+        let plan = month_income - month_income * data.settings.savings_goal_pct as i64 / 100 - loan_payments;
         let mut by_category: Vec<CategorySpend> = data
             .categories
             .iter()
@@ -130,10 +133,14 @@ impl MonthSummary {
             match tx.kind {
                 TxKind::Income => extra_income += tx.amount,
                 TxKind::CardPayment => card_payments += tx.amount,
+                // Held by the bank, not saved.
+                TxKind::SavingsDeposit | TxKind::SavingsWithdrawal if data.is_security_deposit(tx.account) => {}
                 TxKind::SavingsDeposit => moved_to_savings += tx.amount,
                 TxKind::SavingsWithdrawal => taken_from_savings += tx.amount,
                 // Money moving between your own places isn't spending or income.
                 TxKind::Move => {}
+                // Not income or spending: `loan_payments` is set aside instead.
+                TxKind::LoanReceived | TxKind::LoanPayment => {}
                 TxKind::Expense => {
                     spent += tx.amount;
                     expense_count += 1;
@@ -170,7 +177,7 @@ impl MonthSummary {
         Self {
             month,
             timing,
-            salary: data.settings.salary,
+            salary,
             extra_income,
             spent,
             savings_goal_pct: data.settings.savings_goal_pct,
@@ -183,6 +190,7 @@ impl MonthSummary {
             moved_to_savings,
             taken_from_savings,
             card_payments,
+            loan_payments,
             large_daily,
             upcoming_daily,
         }
@@ -201,18 +209,20 @@ impl MonthSummary {
         self.income() * self.savings_goal_pct as i64 / 100
     }
 
-    /// The spending plan for the month: income minus the savings goal.
+    /// The spending plan for the month: income minus the savings goal
+    /// and loan payments.
     pub fn spendable(&self) -> i64 {
-        self.income() - self.savings_target()
+        (self.income() - self.savings_target() - self.loan_payments).max(0)
     }
 
     pub fn remaining(&self) -> i64 {
         self.spendable() - self.spent
     }
 
-    /// Income left after spending (negative means borrowing or eating into savings).
+    /// Income left after spending and loan payments (negative means borrowing
+    /// or eating into savings).
     pub fn net(&self) -> i64 {
-        self.income() - self.spent
+        self.income() - self.spent - self.loan_payments
     }
 
     pub fn savings_rate(&self) -> f64 {
@@ -257,21 +267,35 @@ impl MonthSummary {
         self.upcoming_daily.iter().sum()
     }
 
-    /// Even daily share of what's left once upcoming subscriptions are set
-    /// aside, worked out from the start of today so it doesn't shift as you log
-    /// today's purchases.
+    /// Fixed payments (rent, a subscription…) made today. They come out of the
+    /// plan, not out of today's allowance.
+    fn fixed_today(&self) -> i64 {
+        match self.timing {
+            MonthTiming::Current { today } => self.large_daily[(today - 1) as usize],
+            _ => 0,
+        }
+    }
+
+    /// Spent today on day-to-day things.
+    pub fn day_to_day_today(&self) -> i64 {
+        self.spent_today() - self.fixed_today()
+    }
+
+    /// Even daily share of what's left once fixed payments made or still to
+    /// come are set aside, worked out from the start of today so it doesn't
+    /// shift as you log today's purchases.
     pub fn daily_allowance(&self) -> i64 {
         let left = self.days_left() as i64;
         if left == 0 {
             return 0;
         }
-        let before_today = self.spent - self.spent_today();
+        let before_today = self.spent - self.day_to_day_today();
         ((self.spendable() - before_today - self.upcoming_total()).max(0)) / left
     }
 
     /// What can still be spent today while staying on plan (negative = over).
     pub fn left_today(&self) -> i64 {
-        self.daily_allowance() - self.spent_today()
+        self.daily_allowance() - self.day_to_day_today()
     }
 
     /// Large one-off payments so far this month.
@@ -432,7 +456,7 @@ pub fn month_totals(data: &AppData, months: &[YearMonth]) -> Vec<MonthTotal> {
             MonthTotal {
                 month: m,
                 income: if has_activity {
-                    income + data.settings.salary
+                    income + data.salary_for(m)
                 } else {
                     0
                 },
@@ -493,6 +517,15 @@ mod tests {
         assert_eq!(s.days_left(), 22);
         assert_eq!(s.daily_allowance(), 3_100_000 / 22);
         assert_eq!(s.left_today(), 3_100_000 / 22 - 40_000);
+    }
+
+    #[test]
+    fn rent_paid_today_leaves_todays_allowance() {
+        let data = data_with(&[(10, 900_000, 1), (10, 40_000, 2)]);
+        let s = MonthSummary::compute(&data, YearMonth::new(2026, 12), d(10));
+        assert_eq!(s.day_to_day_today(), 40_000);
+        assert_eq!(s.daily_allowance(), 2_200_000 / 22);
+        assert_eq!(s.left_today(), 60_000);
     }
 
     #[test]

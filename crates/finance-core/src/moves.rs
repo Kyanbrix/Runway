@@ -9,6 +9,33 @@ use crate::model::{AppData, DataError, OTHER_CATEGORY_ID, Transaction, TxInput, 
 /// The note on a move's fee.
 const FEE_NOTE: &str = "Transfer fee";
 
+const ATM_NOTE: &str = "ATM withdrawal";
+const ATM_FEE_NOTE: &str = "ATM fee";
+
+/// Fields for cash taken out of a debit card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Withdrawal {
+    pub from: u64,
+    pub amount: i64,
+    pub fee: i64,
+    pub date: NaiveDate,
+    pub note: String,
+    /// The spending category it counts in; `None` = not spending yet.
+    pub spent: Option<u64>,
+}
+
+impl Transaction {
+    /// A move to cash that was a withdrawal. A statement also has transfers to
+    /// the user's own name there, which only count when they say so.
+    pub fn is_withdrawal(&self) -> bool {
+        let note = self.note.to_lowercase();
+        self.kind == TxKind::Move
+            && self.debit.is_some()
+            && self.account.is_none()
+            && (self.bank_ref.is_none() || note.contains("withdraw") || note.split_whitespace().any(|w| w == "atm"))
+    }
+}
+
 /// Fields for a new or edited move. `None` means cash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveInput {
@@ -61,6 +88,7 @@ impl AppData {
             fee_of: None,
             installment: None,
             installment_part: None,
+            bank_ref: None,
         });
         self.set_fee(id, &input);
         Ok(id)
@@ -86,6 +114,37 @@ impl AppData {
         tx.account = input.to;
         self.set_fee(id, &input);
         Ok(())
+    }
+
+    /// Records cash taken out of a debit card, or changes a transaction into
+    /// that. `spent` counts it all as spending now; otherwise it's a move to
+    /// cash, and what it buys is recorded as cash expenses.
+    pub fn save_withdrawal(&mut self, id: Option<u64>, input: Withdrawal) -> Result<u64, DataError> {
+        let mut next = self.clone();
+        let mv = MoveInput { from: Some(input.from), to: None, amount: input.amount, fee: input.fee, date: input.date, note: input.note };
+        let id = match id {
+            Some(id) => next.update_move(id, mv.clone()).map(|_| id)?,
+            None => next.record_move(mv.clone())?,
+        };
+        for fee in next.transactions.iter_mut().filter(|t| t.fee_of == Some(id) && t.note == FEE_NOTE) {
+            fee.note = ATM_FEE_NOTE.into();
+        }
+        if let Some(category_id) = input.spent {
+            let note = if mv.note.trim().is_empty() { ATM_NOTE.into() } else { mv.note };
+            next.update_transaction(id, TxInput {
+                kind: TxKind::Expense,
+                amount: mv.amount,
+                category_id,
+                date: mv.date,
+                note,
+                account: None,
+                goal: None,
+                debit: mv.from,
+                recipient: None,
+            })?;
+        }
+        *self = next;
+        Ok(id)
     }
 
     /// The fee recorded for a move, 0 if none.
@@ -125,12 +184,13 @@ impl AppData {
             fee_of: Some(move_id),
             installment: None,
             installment_part: None,
+            bank_ref: None,
         });
     }
 
     /// Category for a new fee: the latest fee's, else "Bills & utilities",
     /// else Other.
-    fn fee_category(&self) -> u64 {
+    pub(crate) fn fee_category(&self) -> u64 {
         self.transactions
             .iter()
             .filter(|t| t.fee_of.is_some() && self.category(t.category_id).is_some())
@@ -411,5 +471,39 @@ mod tests {
         let json = r#"{"id":5,"name":"BPI","balance":0,"balance_date":"2026-12-01"}"#;
         let a: crate::debit::DebitAccount = serde_json::from_str(json).unwrap();
         assert_eq!(a.kind, AccountKind::Bank);
+    }
+
+    #[test]
+    fn a_withdrawal_is_spending_or_a_move_to_cash() {
+        let (mut data, bpi, _) = setup();
+        let food = data.categories.iter().find(|c| c.id != OTHER_CATEGORY_ID).unwrap().id;
+        let start = balance(&data, bpi);
+        let spent = |data: &AppData| MonthSummary::compute(data, YearMonth::new(2026, 12), d(20)).spent;
+        let input = |spent| Withdrawal { from: bpi, amount: 200_000, fee: 1_800, date: d(10), note: String::new(), spent };
+        let id = data.save_withdrawal(None, input(Some(food))).unwrap();
+        let get = |data: &AppData| data.transactions.iter().find(|t| t.id == id).unwrap().clone();
+        let t = get(&data);
+        assert_eq!((t.kind, t.category_id, t.debit, t.note.as_str()), (TxKind::Expense, food, Some(bpi), "ATM withdrawal"));
+        assert_eq!((spent(&data), balance(&data, bpi)), (201_800, start - 201_800));
+        assert!(data.transactions.iter().any(|t| t.note == "ATM fee" && t.amount == 1_800 && t.fee_of.is_none()));
+        // Changed to "I'll add what I buy": only fees are spending, the balance is the same.
+        data.save_withdrawal(Some(id), Withdrawal { fee: 0, ..input(None) }).unwrap();
+        assert!(get(&data).is_withdrawal());
+        assert_eq!((spent(&data), balance(&data, bpi)), (1_800, start - 201_800));
+        data.save_withdrawal(Some(id), Withdrawal { fee: 0, ..input(Some(food)) }).unwrap();
+        assert_eq!((spent(&data), balance(&data, bpi)), (201_800, start - 201_800));
+        // Nothing half-saved.
+        let before = data.clone();
+        assert!(data.save_withdrawal(None, Withdrawal { from: 999, ..input(None) }).is_err());
+        assert!(data.save_withdrawal(None, Withdrawal { amount: 0, ..input(Some(food)) }).is_err());
+        assert_eq!(data, before);
+        // A bank transfer to one's own name isn't an ATM.
+        let id = data.record_move(mv(Some(bpi), None, 100, 0)).unwrap();
+        let t = data.transactions.iter_mut().find(|t| t.id == id).unwrap();
+        t.bank_ref = Some("r".into());
+        t.note = "Sent to JUAN DELA CRUZ BGB".into();
+        assert!(!t.is_withdrawal());
+        t.note = "OFF-US ATM WITHDRAWAL".into();
+        assert!(t.is_withdrawal());
     }
 }

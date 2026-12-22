@@ -4,12 +4,12 @@
 use chrono::NaiveDate;
 
 use crate::accounts::{HEALTHY_UTILIZATION, card_statuses};
-use crate::debit::debit_balance_on;
+use crate::debit::{debit_balance_expected, debit_balance_on};
 use crate::analysis::{MonthSummary, MonthTiming, Pace};
 use crate::goals::{GoalState, goal_statuses, monthly_need};
 use crate::budget::IncomePlan;
 use crate::model::{AppData, TxKind};
-use crate::money::{Currency, PESO};
+use crate::money::PESO;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
@@ -100,6 +100,7 @@ pub fn generate(
         MonthTiming::Current { today } => {
             let today = summary.month.day(today);
             let mut v = card_insights(data, summary, today, &money);
+            v.extend(loan_insights(data, today, &money));
             v.extend(goal_insights(data, summary, today, &money));
             v
         }
@@ -414,7 +415,7 @@ pub fn generate(
                 Severity::Warning,
                 "Your category budgets add up to more than you can spend",
                 format!(
-                    "They total {} but income minus your savings goal leaves {}. Lower a few limits on the Budgets page so the plan fits.",
+                    "They total {} but your income leaves {} after your savings goal and any loan payments. Lower a few limits on the Budgets page so the plan fits.",
                     money(budgets),
                     money(summary.spendable())
                 ),
@@ -487,16 +488,16 @@ fn card_insights(data: &AppData, summary: &MonthSummary, today: NaiveDate, money
     let debit_by_due: i64 = data
         .debit_accounts
         .iter()
-        .map(|a| debit_balance_on(data, a, last_due).max(0))
+        .map(|a| debit_balance_expected(data, a, today, last_due).max(0))
         .sum();
     let debit_covers = !data.debit_accounts.is_empty() && owed_soon > 0 && debit_by_due >= owed_soon;
     if !data.debit_accounts.is_empty() && owed_soon > debit_by_due {
         out.push(
             Insight::new(
                 Severity::Warning,
-                "Your debit cards won't cover the card bills due soon",
+                "Your debit cards won't cover the bills due soon",
                 format!(
-                    "{} is due on your credit cards by {}, but your debit cards will hold about {} by then. Pay the biggest bill first, keep new card purchases to essentials, and move money from savings only if you must.",
+                    "{} of bills is due by {}, but your debit cards will hold about {} by then. Pay the biggest bill first, buy only essentials on credit, and move money from savings only if you must.",
                     money(owed_soon),
                     last_due.format("%b %-d"),
                     money(debit_by_due)
@@ -511,6 +512,11 @@ fn card_insights(data: &AppData, summary: &MonthSummary, today: NaiveDate, money
             format!(" Carrying the balance costs about {} a month in interest.", money(c.monthly_interest))
         } else {
             String::new()
+        };
+        let in_full = if c.pay_later {
+            "Pay the whole bill on time to avoid late fees."
+        } else {
+            "Pay the full statement, not the minimum."
         };
         if let Some((due, unpaid)) = c.overdue {
             out.push(
@@ -530,11 +536,11 @@ fn card_insights(data: &AppData, summary: &MonthSummary, today: NaiveDate, money
                     format!("{}: {} due {}", c.name, money(c.amount_due), when(c.next_due, c.days_until_due)),
                     if debit_covers {
                         format!(
-                            "Pay the full statement, not the minimum. Your debit cards can cover it and still keep {} after all bills due soon.{interest}",
+                            "{in_full} Your debit cards can cover it and still keep {} after all bills due soon.{interest}",
                             money(debit_by_due - owed_soon)
                         )
                     } else {
-                        format!("Pay the full statement, not the minimum.{interest}")
+                        format!("{in_full}{interest}")
                     },
                 )
                 .with(InsightAction::RecordPayment(c.card_id)),
@@ -547,13 +553,13 @@ fn card_insights(data: &AppData, summary: &MonthSummary, today: NaiveDate, money
                     Severity::Warning,
                     format!("{} is {pct:.0}% used", c.name),
                     format!(
-                        "Only {} of credit is left. Stop using this card until you've paid it down.",
+                        "Only {} of credit is left. Stop using it until you've paid it down.",
                         money(c.available)
                     ),
                 )
                 .with(InsightAction::RecordPayment(c.card_id)),
             );
-        } else if c.utilization > HEALTHY_UTILIZATION {
+        } else if c.utilization > HEALTHY_UTILIZATION && !c.pay_later {
             let healthy = (c.limit as f64 * HEALTHY_UTILIZATION) as i64;
             out.push(
                 Insight::new(
@@ -588,13 +594,40 @@ fn card_insights(data: &AppData, summary: &MonthSummary, today: NaiveDate, money
             out.push(
                 Insight::new(
                     Severity::Critical,
-                    "Card bills due this month are more than the pay you have left",
+                    "Bills due this month are more than the pay you have left",
                     format!(
-                        "{} is due on your cards by {}, but only about {} of this month's pay is left. Pay what you can before each due date, keep to essentials, and don't add new card purchases.",
+                        "{} is due by {}, but only about {} of this month's pay is left. Pay what you can before each due date, keep to essentials, and don't buy anything more on credit.",
                         money(due_this_month),
                         month_end.format("%b %-d"),
                         money(cash_left.max(0))
                     ),
+                )
+                .with(InsightAction::OpenAccounts),
+            );
+        }
+    }
+    out
+}
+
+/// Loan payments missed or due within a week.
+fn loan_insights(data: &AppData, today: NaiveDate, money: &dyn Fn(i64) -> String) -> Vec<Insight> {
+    let mut out = Vec::new();
+    for l in crate::loans::loan_statuses(data, today) {
+        if let Some((due, late)) = l.overdue {
+            out.push(
+                Insight::new(
+                    Severity::Critical,
+                    format!("{} payment of {} was due {}", l.name, money(late), due.format("%b %-d")),
+                    "Pay it now to limit late fees. Already paid? Record the payment so Runway stops counting it as owed.",
+                )
+                .with(InsightAction::OpenAccounts),
+            );
+        } else if let Some((due, left)) = l.next.filter(|(due, _)| (*due - today).num_days() <= 7) {
+            out.push(
+                Insight::new(
+                    Severity::Warning,
+                    format!("{}: {} due {}", l.name, money(left), due.format("%b %-d")),
+                    "It's already set aside from this month's plan. Keep it in the account you pay from.",
                 )
                 .with(InsightAction::OpenAccounts),
             );
@@ -659,7 +692,7 @@ fn goal_insights(data: &AppData, summary: &MonthSummary, today: NaiveDate, money
             .with(InsightAction::OpenSettings),
         );
     }
-    if !data.savings.is_empty() && set_aside > 0 {
+    if data.has_savings() && set_aside > 0 {
         let moved = summary.moved_to_savings - summary.taken_from_savings;
         if moved < set_aside && summary.days_left() > 0 {
             out.push(
@@ -677,44 +710,6 @@ fn goal_insights(data: &AppData, summary: &MonthSummary, today: NaiveDate, money
         }
     }
     out
-}
-
-/// Short sentence describing the pace, used beside the month-pace strip.
-pub fn pace_sentence(summary: &MonthSummary, cur: Currency) -> String {
-    let money = |c: i64| cur.format_whole(c);
-    match summary.timing {
-        MonthTiming::Future => "This month hasn't started yet.".into(),
-        MonthTiming::Past => {
-            if summary.net() >= 0 {
-                format!(
-                    "You finished {} with {} unspent.",
-                    summary.month.name(),
-                    money(summary.net())
-                )
-            } else {
-                format!(
-                    "You finished {} {} short.",
-                    summary.month.name(),
-                    money(-summary.net())
-                )
-            }
-        }
-        MonthTiming::Current { .. } => match summary.pace() {
-            Pace::Overspent => format!(
-                "The plan is used up; you're {} past it.",
-                money(-summary.remaining())
-            ),
-            Pace::Over => format!(
-                "You're {} ahead of an even pace. Slow down to make it to the end of the month.",
-                money(summary.spent - summary.expected_by_now())
-            ),
-            Pace::OnTrack => "You're spending at an even pace for the month.".into(),
-            Pace::Under => format!(
-                "You're {} under an even pace. Nice work.",
-                money(summary.expected_by_now() - summary.spent)
-            ),
-        },
-    }
 }
 
 #[cfg(test)]
@@ -946,6 +941,33 @@ mod tests {
     }
 
     #[test]
+    fn pay_later_gets_no_credit_card_tips() {
+        use crate::wallet::{WalletKind, wallet};
+        let mut data = base();
+        let visa = add_card(&mut data, 1_000_000);
+        on_card(&mut data, 11, 20, 500_000, visa); // due Dec 22
+        let today = d(12, 18);
+        let bill = |v: &[Insight]| v.iter().find(|i| i.title.starts_with("Visa: ")).unwrap().detail.clone();
+        let as_card = run(&data, today);
+        assert!(as_card.iter().any(|i| i.title == "Visa is 50% used"));
+        assert!(bill(&as_card).contains("not the minimum"));
+        data.set_pay_later(visa, true).unwrap();
+        let v = run(&data, today);
+        assert!(!v.iter().any(|i| i.title == "Visa is 50% used"), "{:?}", titles(&v));
+        assert!(bill(&v).starts_with("Pay the whole bill on time"));
+        // Same bill, same money kept for it, under its own kind.
+        let status = &crate::accounts::card_statuses(&data, today, YearMonth::of(today))[0];
+        assert_eq!((status.amount_due, status.pay_later), (500_000, true));
+        assert_eq!(wallet(&data)[0].kind, WalletKind::PayLater);
+        assert!(crate::ai::snapshot(&data, today).to_string().contains("buy now, pay later"));
+        // Survives saving; older files are credit cards.
+        let mut json = serde_json::to_value(&data).unwrap();
+        assert!(serde_json::from_value::<AppData>(json.clone()).unwrap().is_pay_later(Some(visa)));
+        json["cards"][0].as_object_mut().unwrap().remove("pay_later");
+        assert!(!serde_json::from_value::<AppData>(json).unwrap().is_pay_later(Some(visa)));
+    }
+
+    #[test]
     fn high_utilization_and_bills_beyond_pay() {
         let mut data = base();
         let visa = add_card(&mut data, 1_000_000);
@@ -953,15 +975,15 @@ mod tests {
         let v = run(&data, d(12, 10));
         assert!(v.iter().any(|i| i.title == "Visa is 95% used"), "{:?}", titles(&v));
         // 30,000 of pay easily covers the 9,500 bill.
-        assert!(!v.iter().any(|i| i.title.starts_with("Card bills due")));
+        assert!(!v.iter().any(|i| i.title.starts_with("Bills due this month")));
         spend(&mut data, 12, 6, 2_200_000, 1); // cash spending leaves 8,000
         let v = run(&data, d(12, 10));
-        assert!(v.iter().any(|i| i.title.starts_with("Card bills due")), "{:?}", titles(&v));
+        assert!(v.iter().any(|i| i.title.starts_with("Bills due this month")), "{:?}", titles(&v));
         // This month's purchases are next month's bill: they don't trigger it.
         let mut later = base();
         let card = add_card(&mut later, 10_000_000);
         on_card(&mut later, 12, 5, 2_900_000, card);
-        assert!(!run(&later, d(12, 10)).iter().any(|i| i.title.starts_with("Card bills due")));
+        assert!(!run(&later, d(12, 10)).iter().any(|i| i.title.starts_with("Bills due this month")));
     }
 
     #[test]
@@ -973,7 +995,7 @@ mod tests {
         let debit = data.add_debit(input, 100_000, d(12, 1)).unwrap();
         let short = run(&data, d(12, 19));
         assert!(
-            short.iter().any(|i| i.title == "Your debit cards won't cover the card bills due soon"),
+            short.iter().any(|i| i.title == "Your debit cards won't cover the bills due soon"),
             "{:?}",
             titles(&short)
         );
@@ -1001,16 +1023,5 @@ mod tests {
         let v = run(&data, d(12, 10));
         let hit = v.iter().find(|i| i.title.starts_with("Your goals need")).unwrap();
         assert_eq!(hit.action, Some(InsightAction::OpenSettings));
-    }
-
-    #[test]
-    fn pace_sentence_for_past_month() {
-        let mut data = base();
-        spend(&mut data, 11, 3, 1_000_000, 1);
-        let s = MonthSummary::compute(&data, YearMonth::new(2026, 11), d(12, 5));
-        assert_eq!(
-            pace_sentence(&s, PESO),
-            "You finished November with ₱20,000 unspent."
-        );
     }
 }

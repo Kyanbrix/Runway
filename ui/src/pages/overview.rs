@@ -1,9 +1,11 @@
 use dioxus::prelude::*;
-use finance_core::{MonthSummary, MonthTiming, PESO, Pace, TxKind, pace_sentence};
+use finance_core::{AccountKind, AccountToUse, CardToUse, CardUse, MonthSummary, MonthTiming, PESO, SpendToday, TxKind};
 
 use crate::components::charts::{ChartCard, DailyBars, PaceLine, Part, SegmentedBar, slot_class};
 use crate::components::icons::{Icon, Svg};
-use crate::components::widgets::MonthSwitcher;
+use crate::components::leprechaun::Leprechaun;
+use crate::components::salary::SalaryQuestion;
+use crate::components::widgets::MonthHead;
 use crate::pages::transactions::TxRow;
 use crate::store::{Editor, Page, use_store};
 
@@ -14,6 +16,7 @@ const MAX_PARTS: usize = 6;
 pub fn Overview() -> Element {
     let store = use_store();
     let mut editor = store.editor;
+    let today = (store.today)();
     let summary = use_memo(move || {
         MonthSummary::compute(&store.data.read(), (store.month)(), (store.today)())
     });
@@ -60,6 +63,7 @@ pub fn Overview() -> Element {
         MonthTiming::Current { today } => Some(today as usize - 1),
         _ => None,
     };
+    let this_month = matches!(s.timing, MonthTiming::Current { .. });
     let shown = s.elapsed_days() as usize;
     let allowance_ref = s.planned_daily();
     let day_to_day = s.day_to_day();
@@ -70,22 +74,34 @@ pub fn Overview() -> Element {
 
     rsx! {
         div { class: "page",
-            header { class: "page-head",
-                MonthSwitcher {}
+            div { class: "lucky",
+                MonthHead { title: "Overview" }
+                if this_month {
+                    Leprechaun { today }
+                }
             }
 
+            SalaryQuestion {}
             Hero { summary: s.clone() }
 
             dl { class: "figures",
-                Figure { label: "Income", value: cur.format_whole(s.income()),
-                    note: if s.extra_income > 0 { format!("Includes {} extra", cur.format_whole(s.extra_income)) } else { "Take-home pay".to_string() } }
+                Figure { label: "Money in", value: cur.format_whole(s.income()),
+                    note: if s.extra_income > 0 { format!("Pay + {} extra", cur.format_whole(s.extra_income)) } else { "Your pay".to_string() } }
                 Figure { label: "Spent", value: cur.format_whole(s.spent),
                     note: format!("{} purchases", s.expense_count) }
-                Figure { label: if matches!(s.timing, MonthTiming::Past) { "Kept" } else { "Kept so far" }, value: cur.format_whole(s.net()),
-                    note: format!("Goal {}", cur.format_whole(s.savings_target())), negative: s.net() < 0 }
-                if matches!(s.timing, MonthTiming::Current { .. }) {
-                    Figure { label: "By month end", value: cur.format_whole(s.projected_spend()),
-                        note: format!("Plan {}", cur.format_whole(s.spendable())), negative: s.projected_spend() > s.spendable() && has_spending }
+                Figure { label: if matches!(s.timing, MonthTiming::Past) { "Kept" } else { "Not spent yet" }, value: cur.format_whole(s.net()),
+                    note: if s.loan_payments > 0 {
+                        format!("After {} for loans. Aim to save {}", cur.format_whole(s.loan_payments), cur.format_whole(s.savings_target()))
+                    } else {
+                        format!("Aim to save {}", cur.format_whole(s.savings_target()))
+                    }, negative: s.net() < 0 }
+                if this_month {
+                    Figure { label: "Heading for", value: cur.format_whole(s.projected_spend()),
+                        note: match s.projected_spend() - s.spendable() {
+                            over if over >= 100 => format!("{} over plan", cur.format_whole(over)),
+                            _ => "Within plan".to_string(),
+                        },
+                        negative: s.projected_spend() - s.spendable() >= 100 && has_spending }
                 } else {
                     Figure { label: "Savings rate", value: format!("{:.0}%", s.savings_rate() * 100.0),
                         note: format!("Goal {}%", s.savings_goal_pct), negative: s.savings_rate() < 0.0 }
@@ -235,139 +251,226 @@ pub fn CategoryTable(summary: MonthSummary) -> Element {
     }
 }
 
-/// The month-pace strip: how much of the plan is gone vs how much of the month is gone.
+/// Can I spend today, with which money, and what to watch (this month); how
+/// the month went or is planned (other months).
 #[component]
 fn Hero(summary: MonthSummary) -> Element {
+    let store = use_store();
     let cur = PESO;
     let s = &summary;
-    let sentence = pace_sentence(s, cur);
-    let (spent_frac, month_frac) = s.progress();
-    let fill = (spent_frac * 100.0).clamp(0.0, 100.0);
-    let marker = (month_frac * 100.0).clamp(0.0, 100.0);
-    let pace = s.pace();
-    let state = match pace {
-        Pace::Overspent => "overspent",
-        Pace::Over => "over",
-        _ => "ok",
-    };
-    let state_label = match pace {
-        Pace::Overspent => "Over plan",
-        Pace::Over => "Ahead of pace",
-        Pace::OnTrack => "On pace",
-        Pace::Under => "Under pace",
-    };
-    let no_plan = s.spendable() <= 0;
+    let spend = use_memo(move || SpendToday::compute(&store.data.read(), (store.today)()));
 
-    let (kicker, figure, note, negative) = match s.timing {
-        MonthTiming::Current { .. } => {
-            let left = s.left_today();
-            if no_plan {
-                (
-                    "Left to spend today".to_string(),
-                    "No plan yet".to_string(),
-                    "Add your take-home pay in Settings to get a daily allowance.".to_string(),
-                    false,
-                )
-            } else if left >= 0 {
-                (
-                    "Left to spend today".to_string(),
-                    cur.format_whole(left),
-                    if s.upcoming_total() > 0 {
-                        format!(
-                            "Daily allowance {} for the {} days still to go, after setting aside {} for subscriptions and installments due later",
-                            cur.format_whole(s.daily_allowance()),
-                            s.days_left(),
-                            cur.format_whole(s.upcoming_total())
-                        )
-                    } else {
-                        format!(
-                            "Daily allowance {} for the {} days still to go",
-                            cur.format_whole(s.daily_allowance()),
-                            s.days_left()
-                        )
-                    },
-                    false,
-                )
-            } else {
-                (
-                    "Over today's allowance".to_string(),
-                    cur.format_whole(-left),
-                    "Spend nothing more today and tomorrow's allowance stays on plan.".to_string(),
-                    true,
-                )
+    if matches!(s.timing, MonthTiming::Current { .. }) {
+        return rsx! {
+            section { class: "hero today", "aria-label": "Can I spend today?",
+                TodayAnswer { spend: spend() }
+                if spend.read().has_plan {
+                    MoneyToUse { spend: spend() }
+                    MonthBar { summary: summary.clone(), over_plan: spend.read().over_plan }
+                    Advice { spend: spend() }
+                }
             }
-        }
-        MonthTiming::Past => (
-            if s.net() >= 0 {
-                format!("Kept from {}", s.month.name())
-            } else {
-                format!("Short in {}", s.month.name())
-            },
-            cur.format_whole(s.net().abs()),
-            format!(
-                "Spent {} of {} income",
-                cur.format_whole(s.spent),
-                cur.format_whole(s.income())
-            ),
+        };
+    }
+    let (kicker, figure, note, negative) = if s.timing == MonthTiming::Past {
+        (
+            if s.net() >= 0 { format!("Kept from {}", s.month.name()) } else { format!("Short in {}", s.month.name()) },
+            s.net().abs(),
+            format!("Spent {} of {} income", cur.format_whole(s.spent), cur.format_whole(s.income())),
             s.net() < 0,
-        ),
-        MonthTiming::Future => (
-            s.month.label(),
-            cur.format_whole(s.spendable()),
-            "Planned spending for the month".to_string(),
-            false,
-        ),
-    };
-    let day_label = match s.timing {
-        MonthTiming::Current { today } => format!("Day {today} of {}", s.days()),
-        MonthTiming::Past => "Month ended".to_string(),
-        MonthTiming::Future => "Not started".to_string(),
-    };
-    let spent_line = format!(
-        "{} spent of {}",
-        cur.format_whole(s.spent),
-        cur.format_whole(s.spendable())
-    );
-    let left_line = if s.remaining() >= 0 {
-        format!("{} left in plan", cur.format_whole(s.remaining()))
+        )
     } else {
-        format!("{} over plan", cur.format_whole(-s.remaining()))
+        (s.month.label(), s.spendable(), "Planned spending for the month".to_string(), false)
     };
-
     rsx! {
         section { class: "hero", "aria-label": "Month at a glance",
             div { class: "hero-figure-block",
                 p { class: "hero-kicker", "{kicker}" }
-                p { class: if negative { "hero-figure negative" } else { "hero-figure" }, "{figure}" }
+                p { class: if negative { "hero-figure negative" } else { "hero-figure" }, "{cur.format_whole(figure)}" }
                 p { class: "hero-note", "{note}" }
             }
-            if !no_plan {
-                div { class: "pace",
-                    div { class: "pace-top",
-                        span { class: "pace-state {state}",
-                            Svg { icon: if state == "ok" { Icon::Check } else { Icon::Alert }, size: 16 }
-                            "{state_label}"
-                        }
-                        span { class: "pace-day", "{day_label}" }
+            if s.spendable() > 0 {
+                MonthBar { summary: summary.clone(), over_plan: 0 }
+            }
+        }
+    }
+}
+
+#[component]
+fn TodayAnswer(spend: SpendToday) -> Element {
+    let store = use_store();
+    if !spend.has_plan {
+        return rsx! {
+            div { class: "hero-figure-block",
+                p { class: "hero-kicker", "Can I spend today?" }
+                p { class: "today-answer", "No plan yet" }
+                p { class: "hero-note", "Add your take-home pay and Runway will tell you what you can spend each day." }
+                button { class: "btn link on-dark", onclick: move |_| store.go(Page::Settings), "Open Settings" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "hero-figure-block",
+            p { class: "hero-kicker", "Can I spend today?" }
+            p { class: if spend.can_spend() { "today-answer" } else { "today-answer negative" }, {spend.headline(PESO)} }
+            p { class: "hero-note", {spend.detail(PESO)} }
+        }
+    }
+}
+
+/// Every account and credit card, with whether to pay with it and why.
+#[component]
+fn MoneyToUse(spend: SpendToday) -> Element {
+    // Balances the user keeps themselves: say how old the oldest one is.
+    let set_on = {
+        let store = use_store();
+        let data = store.data.read();
+        data.debit_accounts.iter().map(|a| a.balance_date).min().filter(|_| data.balances_fixed())
+    };
+    let cur = PESO;
+    let day = |d: chrono::NaiveDate| d.format("%b %-d").to_string();
+    let best = spend.best_account().map(|a| a.id);
+    if spend.accounts.is_empty() && spend.cards.is_empty() {
+        return rsx! {};
+    }
+    let account_note = move |a: &AccountToUse| match a.kept.as_slice() {
+        [] => format!("{} free to spend", cur.format_whole(a.free)),
+        [k] => format!("{} free. {} is for {}, due {}", cur.format_whole(a.free), cur.format_whole(k.amount), k.name, day(k.due)),
+        many => {
+            let kept = many.iter().map(|k| k.amount).sum();
+            format!("{} free. {} is for {} bills", cur.format_whole(a.free), cur.format_whole(kept), many.len())
+        }
+    };
+    let card_note = move |c: &CardToUse| match c.verdict {
+        CardUse::Fine if c.owed == 0 => "Nothing owed".to_string(),
+        CardUse::Fine => format!("You owe {}, and your accounts can pay it", cur.format_whole(c.owed)),
+        CardUse::Overdue => format!("{} was due {}. Pay it first", cur.format_whole(c.bill), day(c.due)),
+        CardUse::NearLimit => "Almost at its limit".to_string(),
+        CardUse::NotCovered if c.owed == 0 => "Your accounts can't pay for more on credit".to_string(),
+        CardUse::NotCovered => format!("You owe {}. Your accounts can't cover more on credit", cur.format_whole(c.owed)),
+    };
+    rsx! {
+        div { class: "today-money",
+            h2 { class: "hero-kicker", "Which money to use" }
+            ul {
+                for a in spend.accounts {
+                    MoneyRow {
+                        key: "{a.id}",
+                        kind: if a.kind == AccountKind::EWallet { "E-wallet" } else { "Debit" },
+                        verdict: if best == Some(a.id) { "Use this first" } else if a.free >= 100 { "OK" } else { "Don't use" },
+                        ok: a.free >= 100,
+                        note: account_note(&a),
+                        name: a.name,
                     }
-                    div {
-                        class: "pace-track {state}",
-                        role: "meter",
-                        "aria-valuemin": "0",
-                        "aria-valuemax": "100",
-                        "aria-valuenow": "{fill:.0}",
-                        "aria-label": "Share of monthly plan spent",
-                        div { class: "pace-fill", style: "width: {fill}%" }
-                        if matches!(s.timing, MonthTiming::Current { .. }) {
-                            div { class: "pace-marker", style: "left: {marker}%", title: "Where your plan expects spending to be today" }
-                        }
-                    }
-                    div { class: "pace-foot",
-                        span { "{spent_line}" }
-                        span { "{left_line}" }
-                    }
-                    p { class: "pace-sentence", "{sentence}" }
                 }
+                for c in spend.cards {
+                    MoneyRow {
+                        key: "{c.id}",
+                        kind: if c.pay_later { "Pay later" } else { "Credit" },
+                        verdict: if c.verdict == CardUse::Fine { "OK" } else { "Don't use" },
+                        ok: c.verdict == CardUse::Fine,
+                        note: card_note(&c),
+                        name: c.name,
+                    }
+                }
+            }
+            if let Some(date) = set_on {
+                p { class: "money-note", "Uses the balances you set, the oldest from {day(date)}. Update them when they change." }
+            }
+        }
+    }
+}
+
+#[component]
+fn MoneyRow(name: String, kind: String, verdict: String, ok: bool, note: String) -> Element {
+    rsx! {
+        li { class: if ok { "money-row" } else { "money-row no" },
+            Svg { icon: if ok { Icon::Check } else { Icon::Close }, size: 18 }
+            div {
+                p { class: "money-name", "{name} " span { class: "money-kind", "{kind}" } }
+                p { class: "money-note", "{note}" }
+            }
+            span { class: "money-verdict", "{verdict}" }
+        }
+    }
+}
+
+/// How much of the month's plan is used.
+#[component]
+fn MonthBar(summary: MonthSummary, over_plan: i64) -> Element {
+    let cur = PESO;
+    let s = &summary;
+    let used = (s.progress().0 * 100.0).clamp(0.0, 100.0);
+    let (state, label) = match s.timing {
+        MonthTiming::Future => ("ok", "Not started"),
+        _ if s.remaining() < 0 => ("overspent", "Over plan"),
+        _ if over_plan >= 100 => ("over", "Heading over plan"),
+        _ => ("ok", "Within plan"),
+    };
+    let day_label = match s.timing {
+        MonthTiming::Current { today } => format!("Day {today} of {}", s.days()),
+        MonthTiming::Past => "Month ended".to_string(),
+        MonthTiming::Future => String::new(),
+    };
+    let left = if s.remaining() >= 0 {
+        format!("{} left", cur.format_whole(s.remaining()))
+    } else {
+        format!("{} over", cur.format_whole(-s.remaining()))
+    };
+    rsx! {
+        div { class: "pace",
+            div { class: "pace-top",
+                span { class: "pace-state {state}",
+                    Svg { icon: if state == "ok" { Icon::Check } else { Icon::Alert }, size: 16 }
+                    "{label}"
+                }
+                span { class: "pace-day", "{day_label}" }
+            }
+            div {
+                class: "pace-track {state}",
+                role: "meter",
+                "aria-valuemin": "0",
+                "aria-valuemax": "100",
+                "aria-valuenow": "{used:.0}",
+                "aria-label": "Share of this month's plan spent",
+                div { class: "pace-fill", style: "width: {used}%" }
+            }
+            div { class: "pace-foot",
+                span { "{cur.format_whole(s.spent)} spent of the month's {cur.format_whole(s.spendable())}" }
+                span { "{left}" }
+            }
+        }
+    }
+}
+
+/// The AI's advice for the day, or Runway's own while there's none that fits
+/// the current figures.
+#[component]
+fn Advice(spend: SpendToday) -> Element {
+    let store = use_store();
+    // Once a day by itself, when the first sync is done.
+    use_effect(move || {
+        let _ = ((store.today)(), (store.auth)());
+        if !store.syncing() {
+            store.want_advice(false);
+        }
+    });
+    let figures = use_memo(move || finance_core::ai::snapshot(&store.data.read(), (store.today)()));
+    let from_ai = (store.advice)().filter(|a| a.holds(&figures.read(), &spend, (store.today)()));
+    let busy = (store.advice_busy)();
+    let in_app = (store.auth)().is_some_and(|a| a.signed_in);
+    rsx! {
+        div { class: "today-advice", "aria-live": "polite",
+            p { class: "advice-label",
+                Svg { icon: Icon::Sparkle, size: 16 }
+                if from_ai.is_some() { "AI advice" } else { "Advice" }
+                if busy { span { class: "advice-busy", "AI is thinking…" } }
+            }
+            p { class: "advice-text",
+                {from_ai.map(|a| a.text).unwrap_or_else(|| spend.advice(PESO))}
+            }
+            if in_app {
+                p { class: "advice-note", "Once a day, your totals go to OpenAI for this advice. Notes are never sent." }
             }
         }
     }

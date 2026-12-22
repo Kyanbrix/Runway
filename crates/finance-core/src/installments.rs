@@ -283,6 +283,7 @@ impl AppData {
             fee_of: None,
             installment: Some(plan.id),
             installment_part: Some(part),
+            bank_ref: None,
         });
     }
 }

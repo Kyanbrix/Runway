@@ -165,14 +165,14 @@ pub fn Currency() -> Element {
     // value while a new request runs, and the old pair's rate must not show
     // under the new pair's labels.
     let rate = use_resource(move || {
-        let (f, t, d, _) = (from(), to(), date(), retry());
+        let (f, t, d, _) = (from(), to(), date(), (retry(), (store.refreshes)()));
         async move {
             let key = (f.clone(), t.clone(), d);
             (key, get_rate(f, t, d, today, cache).await)
         }
     });
     let series = use_resource(move || {
-        let (f, t, days, _) = (from(), to(), range(), retry());
+        let (f, t, days, _) = (from(), to(), range(), (retry(), (store.refreshes)()));
         async move {
             let request = (f.clone(), t.clone(), days);
             if f == t || source_for(&f, &t) != Source::Frankfurter {

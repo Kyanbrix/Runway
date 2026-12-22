@@ -40,7 +40,7 @@ pub fn clear(dir: &Path) -> Result<(), String> {
 /// The session to call Supabase with, refreshed when it's about to expire.
 /// Without a network the stale session is returned (the call that follows
 /// reports the connection problem); only Supabase refusing the refresh token
-/// ends the session.
+/// ends the session. 
 pub async fn current(dir: &Path) -> Result<Session, String> {
     let session = load(dir).ok_or(SESSION_ENDED)?;
     if !needs_refresh(&session, now_unix()) {
