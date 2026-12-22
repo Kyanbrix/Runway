@@ -283,6 +283,14 @@ pub struct SeriesStats {
     pub high: f64,
 }
 
+/// The date under a rate chart: "Dec 7", or "Dec 22, 2025" when the chart's
+/// points span more than one year, so the year is never ambiguous.
+pub fn axis_date(points: &[DayRate], date: NaiveDate) -> String {
+    use chrono::Datelike;
+    let spans_years = points.first().zip(points.last()).is_some_and(|(a, b)| a.date.year() != b.date.year());
+    date.format(if spans_years { "%b %-d, %Y" } else { "%b %-d" }).to_string()
+}
+
 pub fn series_stats(points: &[DayRate]) -> Option<SeriesStats> {
     if points.is_empty() {
         return None;
@@ -442,6 +450,17 @@ mod tests {
         assert!(close(with_markup("USD", 100.0, 2), 102.0, 1e-9));
         assert!(close(with_markup("PHP", 102.0, 2), 100.0, 1e-9));
         assert_eq!(with_markup("USD", 100.0, 0), 100.0);
+    }
+
+    #[test]
+    fn axis_dates_show_the_year_across_years() {
+        let pt = |date| DayRate { date, rate: 1.0 };
+        let one_year = [pt(d(2026, 11, 23)), pt(d(2026, 12, 21))];
+        assert_eq!(axis_date(&one_year, d(2026, 12, 7)), "Dec 7");
+        let two_years = [pt(d(2025, 12, 22)), pt(d(2026, 6, 19)), pt(d(2026, 12, 21))];
+        assert_eq!(axis_date(&two_years, d(2025, 12, 22)), "Dec 22, 2025");
+        assert_eq!(axis_date(&two_years, d(2026, 6, 19)), "Jun 19, 2026");
+        assert_eq!(axis_date(&[], d(2026, 1, 2)), "Jan 2");
     }
 
     #[test]

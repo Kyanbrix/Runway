@@ -2,7 +2,7 @@
 //! pixels, so text stays the same size at every window width.
 
 use dioxus::prelude::*;
-use finance_core::fx::{DayRate, format_rate, series_stats};
+use finance_core::fx::{DayRate, axis_date, format_rate, series_stats};
 use finance_core::{Currency, PESO};
 
 use super::icons::{Icon, Svg};
@@ -143,8 +143,10 @@ pub fn ChartCard(
     }
 }
 
+/// A chart's width. It starts narrow enough for any phone: until the first
+/// measurement a wider one makes the whole page wider than the screen.
 fn use_width() -> Signal<f64> {
-    use_signal(|| 600.0)
+    use_signal(|| 280.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -492,7 +494,7 @@ pub fn RateLine(points: Vec<DayRate>, label: String) -> Element {
                 })}
                 {x_labels.iter().map(|i| {
                     let anchor = if *i == 0 { "start" } else if *i == n - 1 { "end" } else { "middle" };
-                    let label = points[*i].date.format("%b %-d").to_string();
+                    let label = axis_date(&points, points[*i].date);
                     rsx! { text { key: "{i}", class: "tick", x: "{x(*i)}", y: "{HEIGHT - 8.0}", text_anchor: "{anchor}", "{label}" } }
                 })}
                 path { class: "area", d: "{area}" }

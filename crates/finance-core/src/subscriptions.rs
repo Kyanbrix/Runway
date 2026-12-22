@@ -221,6 +221,7 @@ impl AppData {
                 fee_of: None,
                 installment: None,
                 installment_part: None,
+                bank_ref: None,
             });
             if let Some(s) = self.subscriptions.iter_mut().find(|s| s.id == id) {
                 s.last_charged = Some(YearMonth::of(date));

@@ -3,6 +3,7 @@
 mod bridge;
 mod components;
 mod fx_client;
+mod images;
 mod pages;
 mod store;
 
@@ -12,6 +13,7 @@ use finance_core::ThemePref;
 
 use components::icons::{Icon, Svg};
 use components::more_sheet::{MORE_PAGES, MoreTab};
+use components::pull::{PullBadge, use_pull};
 use components::widgets::{ConfirmDialog, ToastHost, TxEditor};
 use store::{Editor, LoadState, Page, Store, use_store};
 
@@ -98,6 +100,21 @@ fn App() -> Element {
         });
     });
 
+    // Screenshots shared to the phone app open the import dialog.
+    use_hook(move || {
+        bridge::on_shared_images(move |images| {
+            if images.is_empty() {
+                store.notify("Those pictures couldn't be opened.");
+                return;
+            }
+            let mut editor = store.editor;
+            let mut shared = store.shared_images;
+            editor.set(None);
+            shared.set(images);
+            store.go(Page::Transactions);
+        });
+    });
+
     // Phone reminders follow the subscriptions: on open, after every change,
     // and when the date changes.
     use_effect(move || {
@@ -146,6 +163,15 @@ fn App() -> Element {
         }
         if !billed.is_empty() {
             store.notify(components::installments::installment_message(&billed));
+        }
+    });
+
+    // From now on the salary only counts once the user says it arrived. Also
+    // right after a salary account is added or synced in.
+    use_effect(move || {
+        let today = (store.today)();
+        if (store.load)() == LoadState::Ready && store.data.read().counts_salary_by_date() {
+            store.update(|d| d.ask_for_salaries(today));
         }
     });
 
@@ -229,9 +255,11 @@ fn icon_for(page: Page) -> Icon {
         Page::Budgets => Icon::Target,
         Page::Subscriptions => Icon::Repeat,
         Page::Accounts => Icon::Card,
+        Page::Savings => Icon::PiggyBank,
         Page::Goals => Icon::Flag,
         Page::Year => Icon::Pie,
         Page::Currency => Icon::Exchange,
+        Page::Stocks => Icon::Trend,
         Page::Assistant => Icon::Sparkle,
         Page::Settings => Icon::Settings,
     }
@@ -244,6 +272,7 @@ fn Shell() -> Element {
     let mut editor = store.editor;
     let mut save_error = store.save_error;
     let dark = store.data.read().settings.theme;
+    let mut pull = use_pull();
 
     rsx! {
         div {
@@ -295,6 +324,11 @@ fn Shell() -> Element {
                 }
             }
             main { id: "content", class: "content", tabindex: "-1",
+                ontouchstart: move |e| pull.down(&e),
+                ontouchmove: move |e| pull.moved(&e),
+                ontouchend: move |_| if pull.up() { store.refresh() },
+                ontouchcancel: move |_| pull.cancel(),
+                PullBadge { pull }
                 if let Some(err) = save_error() {
                     div { class: "inline-alert critical", role: "alert",
                         Svg { icon: Icon::AlertOctagon, size: 16 }
@@ -308,9 +342,11 @@ fn Shell() -> Element {
                     Page::Budgets => rsx! { pages::budgets::Budgets {} },
                     Page::Subscriptions => rsx! { pages::subscriptions::Subscriptions {} },
                     Page::Accounts => rsx! { pages::accounts::Accounts {} },
+                    Page::Savings => rsx! { pages::savings::Savings {} },
                     Page::Goals => rsx! { pages::goals::Goals {} },
                     Page::Year => rsx! { pages::year::Year {} },
                     Page::Currency => rsx! { pages::currency::Currency {} },
+                    Page::Stocks => rsx! { pages::stocks::Stocks {} },
                     Page::Assistant => rsx! { pages::assistant::Assistant {} },
                     Page::Settings => rsx! { pages::settings::Settings {} },
                 }

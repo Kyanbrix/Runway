@@ -11,7 +11,8 @@
 //!   different devices are both kept, and this device's one gets a new id.
 //!
 //! Subscription charges recorded by both devices for the same month are
-//! collapsed into one, so a charge is never counted twice.
+//! collapsed into one, so a charge is never counted twice. The same goes for a
+//! salary confirmed on both.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -35,7 +36,9 @@ item!(
     crate::model::Goal,
     crate::subscriptions::Subscription,
     crate::debit::DebitAccount,
-    crate::installments::Installment
+    crate::installments::Installment,
+    crate::salary::SalaryReceipt,
+    crate::loans::Loan
 );
 
 /// Three-way merge of one list. `base` is `None` when there is no common
@@ -84,6 +87,8 @@ fn all_ids(data: &AppData) -> BTreeSet<u64> {
     ids.extend(data.subscriptions.iter().map(|x| x.id));
     ids.extend(data.debit_accounts.iter().map(|x| x.id));
     ids.extend(data.installments.iter().map(|x| x.id));
+    ids.extend(data.salary_receipts.iter().map(|x| x.id));
+    ids.extend(data.loans.iter().map(|x| x.id));
     ids
 }
 
@@ -97,7 +102,7 @@ fn items(data: &AppData) -> HashMap<u64, serde_json::Value> {
             }
         )*};
     }
-    add!(categories, transactions, cards, savings, goals, subscriptions, debit_accounts, installments);
+    add!(categories, transactions, cards, savings, goals, subscriptions, debit_accounts, installments, salary_receipts, loans);
     out
 }
 
@@ -115,9 +120,13 @@ fn remap_id(data: &mut AppData, old: u64, new: u64) {
     };
     data.categories.iter_mut().for_each(|x| swap(&mut x.id));
     data.cards.iter_mut().for_each(|x| swap(&mut x.id));
-    data.savings.iter_mut().for_each(|x| swap(&mut x.id));
+    for a in &mut data.savings {
+        swap(&mut a.id);
+        swap_opt(&mut a.debit);
+    }
     data.goals.iter_mut().for_each(|x| swap(&mut x.id));
     data.debit_accounts.iter_mut().for_each(|x| swap(&mut x.id));
+    data.loans.iter_mut().for_each(|x| swap(&mut x.id));
     for t in &mut data.transactions {
         swap(&mut t.id);
         swap(&mut t.category_id);
@@ -127,6 +136,10 @@ fn remap_id(data: &mut AppData, old: u64, new: u64) {
         swap_opt(&mut t.debit);
         swap_opt(&mut t.fee_of);
         swap_opt(&mut t.installment);
+    }
+    for r in &mut data.salary_receipts {
+        swap(&mut r.id);
+        swap(&mut r.account);
     }
     for p in &mut data.installments {
         swap(&mut p.id);
@@ -175,8 +188,13 @@ pub fn merge(base: Option<&AppData>, local: &AppData, remote: &AppData) -> AppDa
         subscriptions: merge_list(b.map(|x| x.subscriptions.as_slice()), &local.subscriptions, &remote.subscriptions),
         debit_accounts: merge_list(b.map(|x| x.debit_accounts.as_slice()), &local.debit_accounts, &remote.debit_accounts),
         installments: merge_list(b.map(|x| x.installments.as_slice()), &local.installments, &remote.installments),
+        salary_receipts: merge_list(b.map(|x| x.salary_receipts.as_slice()), &local.salary_receipts, &remote.salary_receipts),
+        loans: merge_list(b.map(|x| x.loans.as_slice()), &local.loans, &remote.loans),
         next_id: next,
     };
+    // The same payday confirmed on both devices arrived once.
+    merged.salary_receipts.sort_by_key(|r| (r.month, r.nth, r.id));
+    merged.salary_receipts.dedup_by_key(|r| (r.month, r.nth));
 
     // A subscription charged on either device stays charged.
     let charged: HashMap<u64, YearMonth> = local
@@ -248,6 +266,16 @@ pub fn merge(base: Option<&AppData>, local: &AppData, remote: &AppData) -> AppDa
         _ => true,
     });
 
+    // The same statement imported on both devices: keep the first of each row.
+    let mut kept: BTreeMap<String, u64> = BTreeMap::new();
+    for t in &merged.transactions {
+        if let Some(r) = &t.bank_ref {
+            let e = kept.entry(r.clone()).or_insert(t.id);
+            *e = (*e).min(t.id);
+        }
+    }
+    merged.transactions.retain(|t| t.bank_ref.as_ref().is_none_or(|r| kept.get(r) == Some(&t.id)));
+
     merged.normalize()
 }
 
@@ -290,6 +318,25 @@ mod tests {
         let mut v: Vec<i64> = data.transactions.iter().map(|t| t.amount).collect();
         v.sort_unstable();
         v
+    }
+
+    #[test]
+    fn a_salary_confirmed_on_both_devices_counts_once() {
+        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let mut base = AppData::default();
+        base.settings.salary = 4_000_000;
+        let input = crate::debit::DebitInput { name: "BPI".into(), paydays: vec![14, 29], kind: crate::debit::AccountKind::Bank };
+        let id = base.add_debit(input, 0, day(20)).unwrap();
+        base.ask_for_salaries(day(20));
+        let pay = base.salary_to_confirm(day(28)).unwrap();
+        let (mut laptop, mut phone) = (base.clone(), base.clone());
+        laptop.salary_arrived(pay, day(28), 2_000_000, false).unwrap();
+        phone.salary_arrived(pay, day(29), 2_000_000, false).unwrap();
+        let merged = merge(Some(&base), &laptop, &phone);
+        assert_eq!(merged.salary_receipts.len(), 1);
+        assert_eq!(crate::debit::debit_balance_on(&merged, merged.debit_account(id).unwrap(), day(30)), 2_000_000);
+        // Confirmed on one device only: the other gets it.
+        assert_eq!(merge(Some(&base), &base, &phone).salary_receipts, phone.salary_receipts);
     }
 
     #[test]

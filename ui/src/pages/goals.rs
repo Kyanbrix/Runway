@@ -23,7 +23,7 @@ pub fn Goals() -> Element {
     let goals = goal_statuses(&data, today, YearMonth::of(today));
     let salary = data.settings.salary;
     let pct = data.settings.savings_goal_pct;
-    let has_savings = !data.savings.is_empty();
+    let has_savings = data.has_savings();
     drop(data);
     let cur = PESO;
     let need = monthly_need(&goals);
@@ -70,8 +70,8 @@ pub fn Goals() -> Element {
                 if !has_savings {
                     p { class: "inline-alert warning",
                         Svg { icon: Icon::Alert, size: 16 }
-                        "Add a savings account in Cards & savings to record money put towards your goals."
-                        button { class: "btn link", onclick: move |_| store.go(Page::Accounts), "Add savings account" }
+                        "Add a savings account to record money put towards your goals."
+                        button { class: "btn link", onclick: move |_| store.go(Page::Savings), "Go to Savings" }
                     }
                 }
                 div { class: "goal-grid",

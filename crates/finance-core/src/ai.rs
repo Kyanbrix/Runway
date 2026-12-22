@@ -10,6 +10,7 @@
 //! and amounts, never transaction notes.
 
 use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounts::{card_statuses, savings_statuses};
@@ -20,6 +21,7 @@ use crate::goals::{GoalState, goal_statuses};
 use crate::insights::generate as generate_insights;
 use crate::model::{AppData, TxKind};
 use crate::month::YearMonth;
+use crate::today::{CardUse, LimitedBy, SpendToday};
 
 /// The model used when none is configured: a mid-priced tier.
 pub const DEFAULT_MODEL: &str = "gpt-6.2-sol";
@@ -73,10 +75,10 @@ Rules:
 - Ground every answer in the snapshot. Never invent transactions, balances, merchants, interest rates or dates. If the snapshot doesn't answer the question, say so plainly and say what they could log or set in Runway to answer it.
 - Be specific: name the category, card, debit card or goal, and give peso amounts and dates. Round to whole pesos and write them like ₱1,250.
 - When advising, put avoiding card interest and late fees first, then staying within this month's spending plan, then savings and goals.
-- Paying a credit card from a debit card is a transfer, not spending. Card purchases already counted as spending when they were made. Installment plans bill one portion per month on the card; only that portion counts as spending each month, and the unbilled rest reduces available credit. The daily allowance already sets aside subscriptions and installment portions still to come.
+- Paying a credit card from a debit card is a transfer, not spending. Card purchases already counted as spending when they were made. Entries in `credit_cards` whose type is \"buy now, pay later\" (SPayLater, Atome) aren't credit cards: call them pay later, and don't give credit card advice about them, like staying under 30% of the limit. `loans` are cash they borrowed: getting it is not income and paying it back is not spending, and the spending plan already sets aside this month's payments. Never suggest a new loan. Installment plans bill one portion per month on the card; only that portion counts as spending each month, and the unbilled rest reduces available credit. The daily allowance already sets aside subscriptions and installment portions still to come.
 - Be friendly, warm and concise: usually two to five short sentences or a short list. Answer the question first, then give the reason in numbers.
 - Plain text only. Use short paragraphs, and lines starting with \"- \" for lists. No headings, bold, tables, links, code or emojis.
-- You can't change anything in the app. Point them to the screen that does it: Transactions, Budgets, Subscriptions, Cards & savings, Goals or Settings.
+- You can't change anything in the app. Point them to the screen that does it: Transactions, Budgets, Subscriptions, Cards, Savings, Goals or Settings.
 - Stay on their money and budgeting, and gently steer back if asked about something else. For investments, loans or taxes, give general guidance only and suggest a professional for big decisions.";
 
 fn pesos(cents: i64) -> i64 {
@@ -124,7 +126,7 @@ pub fn starter_questions(data: &AppData, today: NaiveDate) -> Vec<String> {
         qs.push(format!("How do I get back on track for {}?", g.name));
     }
     if cards.iter().any(|c| c.overdue.is_none() && !c.statement_open && c.amount_due > 0 && c.days_until_due <= 14) {
-        qs.push("Can I afford my card bills due soon?".into());
+        qs.push("Can I afford my bills due soon?".into());
     }
     if let Some(card) = cards.iter().filter(|c| c.utilization >= 0.5).max_by(|a, b| a.utilization.total_cmp(&b.utilization)) {
         qs.push(format!("How do I bring my {} balance down?", card.name));
@@ -195,6 +197,7 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
         .map(|c| {
             json!({
                 "name": c.name,
+                "type": if c.pay_later { "buy now, pay later" } else { "credit card" },
                 "limit": pesos(c.limit),
                 "owed_now": pesos(c.balance),
                 "used_pct": (c.utilization * 100.0).round(),
@@ -217,6 +220,7 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
                 "name": a.name,
                 "balance": pesos(a.balance),
                 "next_payday": a.next_payday.filter(|_| a.payday_amount > 0),
+                "payday_could_be_as_early_as": a.payday_from.filter(|_| a.payday_amount > 0),
                 "payday_amount": pesos(a.payday_amount),
                 "in_this_month": pesos(a.month_in),
                 "out_this_month": pesos(a.month_out),
@@ -266,6 +270,25 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
         .map(|t| json!({ "month": t.month.label(), "income": pesos(t.income), "spent": pesos(t.spent) }))
         .collect();
 
+    let loans: Vec<Value> = crate::loans::loan_statuses(data, today)
+        .into_iter()
+        .map(|l| {
+            json!({
+                "name": l.name,
+                "cash_received": pesos(l.received),
+                "total_to_pay_back": pesos(l.total),
+                "still_to_pay": pesos(l.left),
+                "interest_and_fees": pesos(l.cost),
+                "monthly_payment": pesos(l.payment),
+                "payments_made": l.payments_done,
+                "payments_in_all": l.months,
+                "next_payment": l.next.map(|(due, left)| json!({ "due": due, "amount": pesos(left) })),
+                "overdue": l.overdue.map(|(due, left)| json!({ "was_due": due, "unpaid": pesos(left) })),
+            })
+        })
+        .collect();
+    let savings = savings_statuses(data, month);
+    let kept = |deposit: bool| savings.iter().filter(|a| a.security_deposit == deposit).map(|a| a.balance).sum::<i64>();
     json!({
         "today": today,
         "month": month.label(),
@@ -277,11 +300,12 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
         "spending_plan": pesos(summary.spendable()),
         "spent_this_month": pesos(summary.spent),
         "left_in_plan": pesos(summary.remaining()),
-        "on_credit_cards_this_month": pesos(summary.card_spent),
+        "on_credit_cards_and_pay_later_this_month": pesos(summary.card_spent),
         "fixed_payments_this_month": pesos(summary.large_spent()),
         "fixed_charges_still_to_come": pesos(summary.upcoming_total()),
         "daily_allowance_from_now": pesos(summary.daily_allowance()),
         "projected_month_spend": pesos(summary.projected_spend()),
+        "spending_today": spending_today(&SpendToday::compute(data, today)),
         "pace": pace_name(summary.pace()),
         "moved_to_savings_this_month": pesos(summary.moved_to_savings),
         "taken_from_savings_this_month": pesos(summary.taken_from_savings),
@@ -290,13 +314,152 @@ pub fn snapshot(data: &AppData, today: NaiveDate) -> Value {
         "biggest_purchases_this_month": biggest,
         "credit_cards": cards,
         "debit_cards": debit,
-        "savings_total": pesos(savings_statuses(data, month).iter().map(|a| a.balance).sum()),
+        "savings_total": pesos(kept(false)),
+        "security_deposits_held_by_banks_not_usable": pesos(kept(true)),
         "goals": goals,
         "subscriptions": subscriptions,
         "installments": installments,
+        "loans": loans,
+        "loan_payments_set_aside_this_month": pesos(summary.loan_payments),
         "previous_months": history,
         "rule_alerts": rule_alerts,
     })
+}
+
+/// The Overview's answer to "can I spend today, and with which money?".
+fn spending_today(t: &SpendToday) -> Value {
+    json!({
+        "can_spend_more_today": t.can_spend(),
+        "limit_today": pesos(t.limit),
+        "spent_today": pesos(t.spent),
+        "left_today": pesos(t.left.max(0)),
+        "over_today": pesos((-t.left).max(0)),
+        "limit_tomorrow": pesos(t.tomorrow),
+        "limit_set_by": match t.limited_by { LimitedBy::Plan => "monthly plan", LimitedBy::Accounts => "money in accounts until payday" },
+        "accounts_must_last_until": t.until,
+        "that_is_payday": t.until_payday,
+        "bills_accounts_cannot_cover": pesos(t.short),
+        "month_heading_over_plan_by": pesos(t.over_plan),
+        "accounts": t.accounts.iter().map(|a| json!({
+            "name": a.name,
+            "use_first": Some(a.id) == t.best_account().map(|b| b.id),
+            "balance": pesos(a.balance),
+            "free_after_bills": pesos(a.free),
+            "kept_for": a.kept.iter().map(|k| json!({ "name": k.name, "amount": pesos(k.amount), "due": k.due })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "credit_cards": t.cards.iter().map(|c| json!({
+            "name": c.name,
+            "ok_to_use": c.verdict == CardUse::Fine,
+            "why_not": match c.verdict {
+                CardUse::Fine => None,
+                CardUse::Overdue => Some("a bill is overdue"),
+                CardUse::NearLimit => Some("almost at its limit"),
+                CardUse::NotCovered => Some("the accounts don't cover what is already owed on cards"),
+            },
+        })).collect::<Vec<_>>(),
+    })
+}
+
+const ADVICE_INSTRUCTIONS: &str = "You write the short daily advice on the home screen of Runway, a budgeting app used by one person in the Philippines. \
+They want to stay inside their plan, pay every credit card in full and on time, never go into debt, and build savings.
+
+The message is a JSON snapshot of their finances from the app. All amounts are Philippine pesos and dates are YYYY-MM-DD. \
+`spending_today` is what the screen already shows above your advice: whether they can spend today, the limit, and which account to use. Runway worked it out, so never contradict it.
+
+Write two or three short sentences, 45 words at most:
+- First what to do today or next, naming the account to pay with, or the bill to keep money for. Then the reason.
+- Pick the one thing that matters most: an overdue bill, then bills the accounts can't cover, then the month heading over plan (name the category that drives it), then a goal that's behind. If all is well, say so and name one useful next step.
+- Prefer debit accounts. Suggest a credit card only if its `ok_to_use` is true.
+- Use very simple everyday words, for someone who isn't good with money terms. Don't say allowance, utilization, projected, snapshot or pace.
+- Copy amounts exactly as they are in the JSON, written like ₱1,250. Never add, subtract, round or estimate an amount yourself.
+- Don't repeat today's limit or what's left today: the screen shows them.
+- Write dates like Jan 5. Plain text only: no lists, headings, bold or emojis. Don't ask a question.";
+
+/// The JSON body asking for the Overview's daily advice.
+pub fn advice_request(snapshot: &Value, model: &str) -> Value {
+    json!({
+        "model": model,
+        "instructions": ADVICE_INSTRUCTIONS,
+        "input": [{ "role": "user", "content": snapshot.to_string() }],
+        "max_output_tokens": MAX_OUTPUT_TOKENS,
+        "store": false,
+    })
+}
+
+/// The day's advice from the AI, kept on the device until the next day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyAdvice {
+    pub date: NaiveDate,
+    /// Whether there was money to spend, and the account to use, back then.
+    can_spend: bool,
+    account: Option<u64>,
+    pub text: String,
+}
+
+impl DailyAdvice {
+    /// Reads the AI's reply. `None` when it quotes an amount Runway didn't give it.
+    pub fn new(text: &str, snapshot: &Value, spend: &SpendToday, date: NaiveDate) -> Option<Self> {
+        let text = text.replace("**", "").split_whitespace().collect::<Vec<_>>().join(" ");
+        let advice = Self { date, can_spend: spend.can_spend(), account: spend.best_account().map(|a| a.id), text };
+        advice.holds(snapshot, spend, date).then_some(advice)
+    }
+
+    /// Still true: same day, same answer, and every amount it quotes is still
+    /// one of the current figures.
+    pub fn holds(&self, snapshot: &Value, spend: &SpendToday, today: NaiveDate) -> bool {
+        self.date == today
+            && !self.text.is_empty()
+            && self.can_spend == spend.can_spend()
+            && self.account == spend.best_account().map(|a| a.id)
+            && amounts_known(&self.text, snapshot)
+    }
+}
+
+/// Numbers in a text, with whether each is written as money.
+fn numbers(text: &str) -> Vec<(f64, bool)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len()
+            && (chars[i].is_ascii_digit()
+                || (matches!(chars[i], ',' | '.') && chars.get(i + 1).is_some_and(char::is_ascii_digit)))
+        {
+            i += 1;
+        }
+        let token: String = chars[start..i].iter().filter(|c| **c != ',').collect();
+        let sign = chars[..start].iter().rev().find(|c| !c.is_whitespace());
+        // "₱5k" is an amount nobody gave: never matches.
+        let short = matches!(chars.get(i), Some('k' | 'K' | 'm' | 'M'));
+        let value = if short { f64::NAN } else { token.parse().unwrap_or(f64::NAN) };
+        out.push((value, short || sign == Some(&'₱')));
+    }
+    out
+}
+
+/// Every amount in the text (written with ₱, or any number from 100 up) is one
+/// of the snapshot's figures, so nothing was made up or miscalculated.
+fn amounts_known(text: &str, snapshot: &Value) -> bool {
+    fn collect(v: &Value, known: &mut Vec<f64>) {
+        match v {
+            Value::Number(n) => known.extend(n.as_f64()),
+            Value::String(s) => known.extend(numbers(s).into_iter().map(|(n, _)| n)),
+            Value::Array(a) => a.iter().for_each(|v| collect(v, known)),
+            Value::Object(o) => o.values().for_each(|v| collect(v, known)),
+            _ => {}
+        }
+    }
+    let mut known = Vec::new();
+    collect(snapshot, &mut known);
+    numbers(text)
+        .into_iter()
+        .filter(|(n, money)| *money || *n >= 100.0)
+        .all(|(n, _)| known.iter().any(|k| (k.abs() - n).abs() < 0.005))
 }
 
 /// How the user's own limits divide this month's income: no fixed ratio, just
@@ -460,6 +623,42 @@ mod tests {
         assert_eq!(snap["credit_cards"].as_array().unwrap().len(), 2);
         assert_eq!(snap["debit_cards"][0]["name"], "BPI Debit");
         assert!(snap["spending_plan"].as_i64().unwrap() > 0);
+    }
+
+    #[test]
+    fn advice_only_quotes_known_amounts() {
+        let snap = json!({ "a": 5300, "alert": "Visa: ₱1,250 due Jan 5", "due": "2026-12-30" });
+        for ok in ["Keep ₱5,300 for Visa.", "Pay ₱1,250 by Jan 5, 9 days away.", "All good.", "Keep ₱5,300.00 in 2026."] {
+            assert!(amounts_known(ok, &snap), "{ok}");
+        }
+        for bad in ["Keep ₱5,200.", "Save ₱50.", "Keep 4,000 pesos.", "About ₱5k.", "Save ₱ 77 a day."] {
+            assert!(!amounts_known(bad, &snap), "{bad}");
+        }
+    }
+
+    #[test]
+    fn advice_expires_when_the_answer_changes() {
+        let data = sample_data(today());
+        let (snap, mut spend) = (snapshot(&data, today()), SpendToday::compute(&data, today()));
+        assert!(DailyAdvice::new("Save ₱123,456,789.", &snap, &spend, today()).is_none());
+        assert!(DailyAdvice::new("  ", &snap, &spend, today()).is_none());
+        let advice = DailyAdvice::new("Use **BPI Debit**\ntoday.", &snap, &spend, today()).unwrap();
+        assert_eq!(advice.text, "Use BPI Debit today.");
+        assert!(advice.holds(&snap, &spend, today()));
+        assert!(!advice.holds(&snap, &spend, today().succ_opt().unwrap()));
+        spend.left = if spend.can_spend() { -100 } else { 100_000 };
+        assert!(!advice.holds(&snap, &spend, today()));
+    }
+
+    #[test]
+    fn advice_request_has_the_answer_but_no_notes() {
+        let mut data = sample_data(today());
+        data.transactions[0].note = "secret note about my sister".into();
+        let body = advice_request(&snapshot(&data, today()), DEFAULT_MODEL);
+        let sent = body["input"][0]["content"].as_str().unwrap();
+        assert!(sent.contains("spending_today") && sent.contains("BPI Debit"));
+        assert!(!body.to_string().contains("secret note"));
+        assert_eq!(body["store"], false);
     }
 
     #[test]

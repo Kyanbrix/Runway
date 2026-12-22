@@ -4,8 +4,10 @@
 use chrono::NaiveDate;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use finance_core::ai::{self, DailyAdvice};
 use finance_core::auth::{SESSION_ENDED, must_ask_first};
-use finance_core::{AppData, ChatMessage, ChatRole, Transaction, TxKind, YearMonth};
+use finance_core::screenshots::{self, Shot};
+use finance_core::{AppData, ChatMessage, ChatRole, SpendToday, Transaction, TxKind, YearMonth};
 
 use crate::bridge;
 
@@ -30,23 +32,27 @@ pub enum Page {
     Budgets,
     Subscriptions,
     Accounts,
+    Savings,
     Goals,
     Year,
     Currency,
+    Stocks,
     Assistant,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 10] = [
+    pub const ALL: [Page; 12] = [
         Page::Overview,
         Page::Transactions,
         Page::Budgets,
         Page::Subscriptions,
         Page::Accounts,
+        Page::Savings,
         Page::Goals,
         Page::Year,
         Page::Currency,
+        Page::Stocks,
         Page::Assistant,
         Page::Settings,
     ];
@@ -55,7 +61,6 @@ impl Page {
     pub fn short_label(self) -> &'static str {
         match self {
             Page::Transactions => "Activity",
-            Page::Accounts => "Cards",
             Page::Subscriptions => "Subs",
             Page::Assistant => "AI",
             Page::Year => "Year",
@@ -69,10 +74,12 @@ impl Page {
             Page::Transactions => "Transactions",
             Page::Budgets => "Budgets",
             Page::Subscriptions => "Subscriptions",
-            Page::Accounts => "Cards & savings",
+            Page::Accounts => "Cards",
+            Page::Savings => "Savings",
             Page::Goals => "Goals",
             Page::Year => "Year in spending",
             Page::Currency => "Currency",
+            Page::Stocks => "Stocks",
             Page::Assistant => "AI assistant",
             Page::Settings => "Settings",
         }
@@ -96,6 +103,8 @@ pub enum Editor {
         account: Option<u64>,
         goal: Option<u64>,
     },
+    /// Cash taken out of this debit card: a move to cash.
+    Atm(u64),
     Edit(u64),
 }
 
@@ -103,15 +112,29 @@ pub enum Editor {
 pub struct Toast {
     pub id: u64,
     pub message: String,
-    /// What Undo puts back (a deleted transaction, with a move's fee).
-    pub undo: Vec<Transaction>,
+    pub undo: Undo,
+}
+
+/// What a toast's Undo button does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Undo {
+    None,
+    /// Puts back a deleted transaction (with a move's fee).
+    Restore(Vec<Transaction>),
+    /// Takes out the transactions a statement import added.
+    Import(Vec<u64>),
+    /// The salary hasn't arrived after all.
+    Salary(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmAction {
     DeleteCategory(u64),
+    /// Every transaction in a month.
+    DeleteMonth(YearMonth),
     DeleteCard(u64),
     DeleteSavings(u64),
+    DeleteLoan(u64),
     DeleteGoal(u64),
     DeleteSubscription(u64),
     DeleteDebit(u64),
@@ -139,12 +162,20 @@ pub struct Store {
     pub save_error: Signal<Option<String>>,
     pub page: Signal<Page>,
     pub month: Signal<YearMonth>,
+    /// Transactions shows every month instead of `month`.
+    pub tx_all: Signal<bool>,
     pub today: Signal<NaiveDate>,
     pub editor: Signal<Option<Editor>>,
     pub toast: Signal<Option<Toast>>,
     pub confirm: Signal<Option<ConfirmRequest>>,
     /// Transactions page: only those that used this card or account.
     pub account_filter: Signal<Option<u64>>,
+    /// Accounts whose balance is hidden on their card (this device only).
+    pub hidden_balances: Signal<Vec<u64>>,
+    /// "Not yet" to the salary question: don't ask again this day.
+    pub salary_snoozed: Signal<Option<NaiveDate>>,
+    /// Screenshots shared to the phone app, until the import dialog takes them.
+    pub shared_images: Signal<Vec<Vec<u8>>>,
     /// The phone app can remind about subscriptions (see `reminders`).
     pub reminders_available: Signal<bool>,
     /// What was last handed to the phone to schedule.
@@ -158,6 +189,16 @@ pub struct Store {
     /// Waiting for the assistant's reply.
     pub ai_busy: Signal<bool>,
     pub ai_error: Signal<Option<String>>,
+    /// The Overview's daily advice from the AI (see `want_advice`).
+    pub advice: Signal<Option<DailyAdvice>>,
+    pub advice_busy: Signal<bool>,
+    /// The day advice was last asked for by itself, and the figures last sent.
+    advice_asked: Signal<Option<NaiveDate>>,
+    advice_figures: Signal<Option<serde_json::Value>>,
+    /// The page was pulled down: syncing and fetching again.
+    pub refreshing: Signal<bool>,
+    /// Goes up with every pull; pages with their own data watch it.
+    pub refreshes: Signal<u32>,
     /// Who is signed in (`None` until checked, and always in the browser preview).
     pub auth: Signal<Option<bridge::AuthStatus>>,
     /// A sign-in with Google, Facebook or Discord is waiting for the browser.
@@ -186,11 +227,14 @@ impl Store {
             save_error: Signal::new(None),
             page: Signal::new(Page::Overview),
             month: Signal::new(YearMonth::of(today)),
+            tx_all: Signal::new(false),
             today: Signal::new(today),
             editor: Signal::new(None),
             toast: Signal::new(None),
             confirm: Signal::new(None),
             account_filter: Signal::new(None),
+            salary_snoozed: Signal::new(None),
+            shared_images: Signal::new(Vec::new()),
             reminders_available: Signal::new(false),
             reminders_scheduled: Signal::new(None),
             reminders_blocked: Signal::new(false),
@@ -198,6 +242,13 @@ impl Store {
             ai_context: Signal::new(None),
             ai_busy: Signal::new(false),
             ai_error: Signal::new(None),
+            advice: Signal::new(bridge::read_advice()),
+            hidden_balances: Signal::new(bridge::read_hidden_balances()),
+            advice_busy: Signal::new(false),
+            advice_asked: Signal::new(None),
+            advice_figures: Signal::new(None),
+            refreshing: Signal::new(false),
+            refreshes: Signal::new(0),
             auth: Signal::new(None),
             auth_waiting: Signal::new(false),
             auth_error: Signal::new(None),
@@ -240,6 +291,8 @@ impl Store {
             // The previous account's data file is already gone from disk.
             self.data.set(AppData::default());
             self.clear_ai_chat();
+            self.forget_advice();
+            self.forget_hidden_balances();
         }
         self.auth_error.set(None);
         self.auth_waiting.set(false);
@@ -307,10 +360,13 @@ impl Store {
         }
         // The files are gone; don't save the empty data back.
         self.data.set(AppData::default());
+        self.shared_images.set(Vec::new());
         self.pending_choice.set(None);
         self.combine_chosen.set(false);
         self.sync_error.set(None);
         self.clear_ai_chat();
+        self.forget_advice();
+        self.forget_hidden_balances();
         self.page.set(Page::Overview);
         self.auth.set(Some(bridge::AuthStatus { signed_in: false, user: None }));
     }
@@ -453,6 +509,16 @@ impl Store {
         self.ai_error.set(None);
     }
 
+    /// Has the AI copy the transactions out of a few prepared screenshots.
+    pub async fn read_screenshots(self, images: Vec<String>) -> Result<Vec<Shot>, String> {
+        let body = screenshots::request(&images, *self.today.peek()).to_string();
+        let result = bridge::ai_review(&body).await.and_then(|raw| screenshots::parse(&raw, images.len()));
+        if result.as_ref().is_err_and(|e| e == SESSION_ENDED) {
+            self.session_ended();
+        }
+        result
+    }
+
     /// Sends the whole chat and adds the reply. Runs outside any screen so
     /// leaving the page doesn't throw away a paid answer.
     fn ask_ai(mut self) {
@@ -487,12 +553,136 @@ impl Store {
         });
     }
 
-    pub fn notify(self, message: impl Into<String>) {
-        self.notify_undo(message, Vec::new());
+    pub fn syncing(&self) -> bool {
+        (self.sync_busy)()
     }
 
-    /// A message with Undo, which puts `undo` back.
-    pub fn notify_undo(mut self, message: impl Into<String>, undo: Vec<Transaction>) {
+    /// Gets the Overview's advice from the AI: by itself once a day (after the
+    /// first sync, so it's about current figures), or `again` when the user
+    /// pulled the page down and something changed since the last time.
+    pub fn want_advice(mut self, again: bool) {
+        let today = *self.today.peek();
+        if !self.signed_in() || self.pending_choice.peek().is_some() || *self.advice_busy.peek() || *self.sync_busy.peek() {
+            return;
+        }
+        let (figures, spend) = {
+            let data = self.data.peek();
+            (ai::snapshot(&data, today), SpendToday::compute(&data, today))
+        };
+        let have = self.advice.peek().as_ref().is_some_and(|a| a.date == today);
+        let skip = if again {
+            // The same figures would only buy the same advice.
+            have && self.advice_figures.peek().as_ref() == Some(&figures)
+        } else {
+            have || *self.advice_asked.peek() == Some(today)
+        };
+        if skip || !spend.has_plan {
+            return;
+        }
+        self.advice_asked.set(Some(today));
+        self.advice_figures.set(Some(figures.clone()));
+        self.advice_busy.set(true);
+        spawn_forever(async move {
+            let body = ai::advice_request(&figures, ai::DEFAULT_MODEL).to_string();
+            let result = bridge::ai_review(&body).await.and_then(|raw| ai::parse_chat_response(&raw));
+            // Signed out, or erased, while waiting: this advice is about data that's gone.
+            if self.advice_figures.peek().as_ref() != Some(&figures) {
+                return;
+            }
+            self.advice_busy.set(false);
+            match result {
+                // One that quotes an amount Runway didn't work out isn't shown.
+                Ok(text) => {
+                    if let Some(advice) = DailyAdvice::new(&text, &figures, &spend, today) {
+                        bridge::write_advice(Some(&advice));
+                        self.advice.set(Some(advice));
+                    }
+                }
+                Err(e) if e == SESSION_ENDED => self.session_ended(),
+                // Runway's own advice stays; the next pull asks again.
+                Err(_) => self.advice_figures.set(None),
+            }
+        });
+    }
+
+    /// The user hid this account's balance on its card.
+    pub fn balance_hidden(self, id: u64) -> bool {
+        self.hidden_balances.read().contains(&id)
+    }
+
+    pub fn toggle_balance(mut self, id: u64) {
+        let mut ids = self.hidden_balances.write();
+        match ids.iter().position(|x| *x == id) {
+            Some(at) => drop(ids.remove(at)),
+            None => ids.push(id),
+        }
+        bridge::write_hidden_balances(&ids);
+    }
+
+    /// Other data may use the same ids for other accounts.
+    pub fn forget_hidden_balances(mut self) {
+        bridge::write_hidden_balances(&[]);
+        self.hidden_balances.set(vec![]);
+    }
+
+    pub fn forget_advice(mut self) {
+        bridge::write_advice(None);
+        self.advice.set(None);
+        self.advice_asked.set(None);
+        self.advice_figures.set(None);
+        self.advice_busy.set(false);
+    }
+
+    /// The page was pulled down: syncs, then gets what the open page shows anew.
+    pub fn refresh(mut self) {
+        if *self.refreshing.peek() {
+            return;
+        }
+        self.refreshing.set(true);
+        let now = bridge::today();
+        if *self.today.peek() != now {
+            self.today.set(now);
+        }
+        self.sync_now();
+        self.refreshes += 1;
+        spawn_forever(async move {
+            // Long enough to be seen, never stuck on a slow connection.
+            let wait = async |busy: Signal<bool>, tries: u32| {
+                for _ in 0..tries {
+                    gloo_timers::future::TimeoutFuture::new(200).await;
+                    if !*busy.peek() {
+                        break;
+                    }
+                }
+            };
+            gloo_timers::future::TimeoutFuture::new(400).await;
+            wait(self.sync_busy, 100).await;
+            if *self.page.peek() == Page::Overview {
+                self.want_advice(true);
+                wait(self.advice_busy, 150).await;
+            }
+            self.refreshing.set(false);
+            if self.signed_in()
+                && let Some(e) = self.sync_error.peek().clone()
+            {
+                self.notify(format!("Couldn't sync: {e}"));
+            }
+        });
+    }
+
+    pub fn notify(self, message: impl Into<String>) {
+        self.notify_undo(message, Undo::None);
+    }
+
+    /// A message with an Undo button.
+    pub fn notify_undo(mut self, message: impl Into<String>, undo: Undo) {
+        // An import, a salary or a deleted month takes a moment to look over before deciding.
+        let takes_time = match &undo {
+            Undo::Import(_) | Undo::Salary(_) => true,
+            Undo::Restore(removed) => removed.len() > 2,
+            Undo::None => false,
+        };
+        let shown_for = if takes_time { 20_000 } else { 6000 };
         let id = *self.toast_seq.peek() + 1;
         self.toast_seq.set(id);
         self.toast.set(Some(Toast {
@@ -501,7 +691,7 @@ impl Store {
             undo,
         }));
         spawn_forever(async move {
-            gloo_timers::future::TimeoutFuture::new(6000).await;
+            gloo_timers::future::TimeoutFuture::new(shown_for).await;
             if self.toast.peek().as_ref().is_some_and(|t| t.id == id) {
                 self.toast.set(None);
             }
@@ -540,7 +730,9 @@ impl Store {
     }
 
     /// Opens Transactions showing only what used this card or account.
+    /// "See all" of one account: whichever months it was used in.
     pub fn show_account(mut self, id: u64) {
+        self.tx_all.set(true);
         self.account_filter.set(Some(id));
         self.page.set(Page::Transactions);
     }

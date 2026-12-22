@@ -8,7 +8,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "build:linux": "tauri build --bundles deb,appimage",
-    "icons": "tauri icon src-tauri/icons/app-icon.svg -o src-tauri/icons && rm -rf src-tauri/icons/ios",
+    "icons": "tauri icon src-tauri/icons/app-icon.json -o src-tauri/icons && rm -rf src-tauri/icons/ios",
     "android:apk": "tauri android build --apk --target aarch64"
   },
   "devDependencies": {

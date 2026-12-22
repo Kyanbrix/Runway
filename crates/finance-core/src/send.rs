@@ -13,7 +13,7 @@ fn sends(data: &AppData) -> Vec<(&Transaction, &str)> {
 }
 
 /// The same person whatever the case (ñ and Ñ included) or spacing.
-fn same_person(a: &str, b: &str) -> bool {
+pub(crate) fn same_person(a: &str, b: &str) -> bool {
     let key = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     key(a) == key(b)
 }

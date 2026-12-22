@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use crate::debit::DebitAccount;
 use crate::moves::MoveInput;
 use crate::installments::{Installment, InstallmentPart};
+use crate::loans::Loan;
+use crate::month::YearMonth;
+use crate::salary::SalaryReceipt;
 use crate::subscriptions::Subscription;
 
 
@@ -66,16 +69,32 @@ pub enum TxKind {
     /// Moving money between your own cash, bank accounts and e-wallets
     /// (`debit` = from, `account` = to, `None` = cash). See `moves.rs`.
     Move,
+    /// Cash borrowed (`account` = the loan). Not income. See `loans.rs`.
+    LoanReceived,
+    /// Paying a loan back. Not spending: what it bought already counted.
+    LoanPayment,
 }
 
 impl TxKind {
     /// Money moving between your own accounts rather than in or out.
     pub fn is_transfer(self) -> bool {
-        matches!(self, TxKind::CardPayment | TxKind::SavingsDeposit | TxKind::SavingsWithdrawal | TxKind::Move)
+        !matches!(self, TxKind::Expense | TxKind::Income)
+    }
+
+    /// Money put into or taken out of a savings account.
+    pub fn is_savings(self) -> bool {
+        matches!(self, TxKind::SavingsDeposit | TxKind::SavingsWithdrawal)
+    }
+
+    /// Money borrowed or paid back.
+    pub fn is_loan(self) -> bool {
+        matches!(self, TxKind::LoanReceived | TxKind::LoanPayment)
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            TxKind::LoanReceived => "Borrowed",
+            TxKind::LoanPayment => "Loan payment",
             TxKind::Expense => "Expense",
             TxKind::Income => "Income",
             TxKind::CardPayment => "Card payment",
@@ -125,6 +144,10 @@ pub struct Transaction {
     /// Which part of the plan it is, when `installment` is set.
     #[serde(default)]
     pub installment_part: Option<InstallmentPart>,
+    /// Added from a bank statement: the bank's reference for it, so importing
+    /// it again is noticed whatever was edited since. See `import.rs`.
+    #[serde(default)]
+    pub bank_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,23 +173,53 @@ pub struct CreditCard {
     /// The rest goes on the next bill. `None` = all of it (older data).
     #[serde(default)]
     pub opening_billed: Option<i64>,
+    /// Payments dated `opening_date` count from this id on: earlier ones were
+    /// in `opening_balance` when it was set.
+    #[serde(default)]
+    pub opening_from_id: u64,
     /// Card colour on the wallet, 0..`wallet::WALLET_COLORS`. Filled in on
     /// load for accounts saved before colours existed.
     #[serde(default)]
     pub color_slot: Option<u8>,
+    /// Shown in its colour instead of as the bank's real card (`card_design`).
+    #[serde(default)]
+    pub plain_card: bool,
+    /// Buy now, pay later (SPayLater, Atome) instead of a credit card. Limit,
+    /// bills and installments work the same; wording and tips differ.
+    #[serde(default)]
+    pub pay_later: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavingsAccount {
     pub id: u64,
     pub name: String,
-    /// Balance when the account was added to Runway.
+    /// The balance as of `balance_date`, as the bank showed it.
     #[serde(default)]
     pub opening_balance: i64,
+    /// `None` in older data: every deposit and withdrawal counts on top.
+    #[serde(default)]
+    pub balance_date: Option<NaiveDate>,
+    /// Transactions dated `balance_date` count from this id on.
+    #[serde(default)]
+    pub balance_from_id: u64,
     /// Card colour on the wallet, 0..`wallet::WALLET_COLORS`. Filled in on
     /// load for accounts saved before colours existed.
     #[serde(default)]
     pub color_slot: Option<u8>,
+    /// Money the bank holds for a secured credit card. Still the user's, but
+    /// not savings: it can't be used and isn't counted as saved.
+    #[serde(default)]
+    pub security_deposit: bool,
+    /// The debit card at the same bank, which shows this account inside it.
+    /// For a security deposit, also the only one it's paid from and returned
+    /// to. `None`: found by name (`deposit.rs`).
+    #[serde(default)]
+    pub debit: Option<u64>,
+    /// Keeps its own card in the wallet even when a debit card's name matches.
+    /// Never set for a security deposit.
+    #[serde(default)]
+    pub own_card: bool,
 }
 
 /// Something to save up for. Progress comes from savings deposits tagged with it.
@@ -196,6 +249,12 @@ pub struct Settings {
     /// Phone notifications a few days before each subscription renews.
     #[serde(default = "yes")]
     pub sub_reminders: bool,
+    /// Set while transactions don't change balances (see `balances`): the
+    /// first id that doesn't. Saved under a new name because a short-lived
+    /// version turned it on for everyone as `balances_fixed_from`; that one is
+    /// ignored, so those files are automatic again.
+    #[serde(default, rename = "balances_held_from")]
+    pub balances_fixed_from: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -210,6 +269,7 @@ impl Default for Settings {
             theme: ThemePref::System,
             onboarded: false,
             sub_reminders: true,
+            balances_fixed_from: None,
         }
     }
 }
@@ -232,6 +292,12 @@ pub struct AppData {
     pub debit_accounts: Vec<DebitAccount>,
     #[serde(default)]
     pub installments: Vec<Installment>,
+    /// Salaries that arrived (see `salary`).
+    #[serde(default)]
+    pub salary_receipts: Vec<SalaryReceipt>,
+    /// Cash borrowed and paid back monthly (see `loans`).
+    #[serde(default)]
+    pub loans: Vec<Loan>,
     pub next_id: u64,
 }
 
@@ -250,6 +316,8 @@ impl Default for AppData {
             subscriptions: Vec::new(),
             debit_accounts: Vec::new(),
             installments: Vec::new(),
+            salary_receipts: Vec::new(),
+            loans: Vec::new(),
             next_id,
         }
     }
@@ -286,6 +354,11 @@ pub fn default_categories() -> Vec<Category> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataError {
+    /// A security deposit and a debit card at different banks.
+    OtherBank,
+    MissingLoan,
+    /// The payments add up to less than was borrowed.
+    LoanTooSmall,
     EmptyName,
     DuplicateName,
     NotFound,
@@ -309,7 +382,10 @@ impl std::fmt::Display for DataError {
             DataError::NotFound => "That item no longer exists.",
             DataError::Protected => "The Other category can't be removed.",
             DataError::InvalidAmount => "Amounts must be above zero.",
-            DataError::MissingCard => "Choose which card this is for.",
+            DataError::OtherBank => "A security deposit only moves to and from the debit card at the same bank.",
+            DataError::MissingLoan => "Choose which loan this is for.",
+            DataError::LoanTooSmall => "The payments add up to less than you borrowed. Check the amount and how many there are.",
+            DataError::MissingCard => "Choose which card or pay later account this is for.",
             DataError::MissingSavings => "Choose a savings account.",
             DataError::InvalidDay => "Days must be between 1 and 31.",
             DataError::PastDeadline => "Pick a date in the future.",
@@ -385,6 +461,15 @@ impl AppData {
         self.cards.iter().find(|c| c.id == id)
     }
 
+    /// The user has somewhere to save (security deposits don't count).
+    pub fn has_savings(&self) -> bool {
+        self.savings.iter().any(|a| !a.security_deposit)
+    }
+
+    pub fn is_security_deposit(&self, account: Option<u64>) -> bool {
+        account.and_then(|id| self.savings_account(id)).is_some_and(|a| a.security_deposit)
+    }
+
     pub fn savings_account(&self, id: u64) -> Option<&SavingsAccount> {
         self.savings.iter().find(|a| a.id == id)
     }
@@ -414,6 +499,10 @@ impl AppData {
                 Some(id) if self.savings_account(id).is_some() => Ok(Some(id)),
                 _ => Err(DataError::MissingSavings),
             },
+            TxKind::LoanReceived | TxKind::LoanPayment => match account {
+                Some(id) if self.loan(id).is_some() => Ok(Some(id)),
+                _ => Err(DataError::MissingLoan),
+            },
             // Moves are checked by `check_move` (see moves.rs).
             TxKind::Move => Ok(account),
         }
@@ -426,6 +515,7 @@ impl AppData {
         }
         match debit {
             Some(id) if self.debit_account(id).is_none() => Err(DataError::MissingDebit),
+            Some(id) if kind.is_savings() && !self.same_bank(account, id) => Err(DataError::OtherBank),
             other => Ok(other),
         }
     }
@@ -457,6 +547,7 @@ impl AppData {
             fee_of: None,
             installment: None,
             installment_part: None,
+            bank_ref: None,
         });
         Ok(id)
     }
@@ -470,7 +561,12 @@ impl AppData {
             return Err(DataError::InvalidAmount);
         }
         let account = self.valid_account(input.kind, input.account)?;
-        let debit = self.valid_debit(input.kind, account, input.debit)?;
+        // A deposit's own card may have changed since: what was recorded stays.
+        let kept = input.kind.is_savings()
+            && self.transactions.iter().any(|t| {
+                t.id == id && t.kind.is_savings() && t.account == account && t.debit == input.debit
+            });
+        let debit = if kept { input.debit } else { self.valid_debit(input.kind, account, input.debit)? };
         let goal = self.valid_goal(input.kind, input.goal);
         let category_id = self.valid_category(input.category_id);
         let tx = self
@@ -501,6 +597,7 @@ impl AppData {
         self.cards.iter().any(|c| c.id != except && c.name.eq_ignore_ascii_case(name))
             || self.savings.iter().any(|a| a.id != except && a.name.eq_ignore_ascii_case(name))
             || self.debit_accounts.iter().any(|a| a.id != except && a.name.eq_ignore_ascii_case(name))
+            || self.loans.iter().any(|l| l.id != except && l.name.eq_ignore_ascii_case(name))
     }
 
     fn check_goal(&self, input: &GoalInput, except: u64, today: NaiveDate) -> Result<String, DataError> {
@@ -585,20 +682,37 @@ impl AppData {
             opening_balance: input.opening_balance,
             opening_date: input.opening_date,
             opening_billed: input.opening_billed.map(|b| b.clamp(0, input.opening_balance.max(0))),
+            opening_from_id: 0,
             color_slot: None,
+            plain_card: false,
+            pay_later: false,
         });
         self.assign_wallet_colors();
         Ok(id)
     }
 
+    /// Marks a card as buy now, pay later, or as a credit card again.
+    pub fn set_pay_later(&mut self, id: u64, pay_later: bool) -> Result<(), DataError> {
+        self.cards.iter_mut().find(|c| c.id == id).ok_or(DataError::NotFound)?.pay_later = pay_later;
+        Ok(())
+    }
+
+    pub fn is_pay_later(&self, account: Option<u64>) -> bool {
+        account.and_then(|id| self.card(id)).is_some_and(|c| c.pay_later)
+    }
+
     pub fn update_card(&mut self, id: u64, input: CardInput) -> Result<(), DataError> {
         let name = self.check_card(&input, id)?;
+        let next_id = self.next_id;
         let card = self.cards.iter_mut().find(|c| c.id == id).ok_or(DataError::NotFound)?;
         card.name = name;
         card.limit = input.limit;
         card.due_day = input.due_day;
         card.statement_day = input.statement_day;
         card.apr_bps = input.apr_bps;
+        if card.opening_date != input.opening_date || card.opening_balance != input.opening_balance {
+            card.opening_from_id = next_id;
+        }
         card.opening_balance = input.opening_balance;
         card.opening_date = input.opening_date;
         card.opening_billed = input.opening_billed.map(|b| b.clamp(0, input.opening_balance.max(0)));
@@ -637,12 +751,13 @@ impl AppData {
             return Err(DataError::InvalidAmount);
         }
         let id = self.take_id();
-        self.savings.push(SavingsAccount { id, name: name.to_string(), opening_balance, color_slot: None });
+        self.savings.push(SavingsAccount { id, name: name.to_string(), opening_balance, balance_date: None, balance_from_id: 0, color_slot: None, security_deposit: false, debit: None, own_card: false });
         self.assign_wallet_colors();
         Ok(id)
     }
 
-    pub fn update_savings(&mut self, id: u64, name: &str, opening_balance: i64) -> Result<(), DataError> {
+    /// Renames it. Its balance changes with [`AppData::set_savings_balance`].
+    pub fn update_savings(&mut self, id: u64, name: &str) -> Result<(), DataError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(DataError::EmptyName);
@@ -650,12 +765,22 @@ impl AppData {
         if self.name_taken(name, id) {
             return Err(DataError::DuplicateName);
         }
-        if opening_balance < 0 {
-            return Err(DataError::InvalidAmount);
-        }
         let acct = self.savings.iter_mut().find(|a| a.id == id).ok_or(DataError::NotFound)?;
         acct.name = name.to_string();
-        acct.opening_balance = opening_balance;
+        Ok(())
+    }
+
+    /// Marks an account as a security deposit, or as savings again.
+    pub fn set_security_deposit(&mut self, id: u64, held: bool) -> Result<(), DataError> {
+        let acct = self.savings.iter_mut().find(|a| a.id == id).ok_or(DataError::NotFound)?;
+        acct.security_deposit = held;
+        // Money the bank holds isn't put toward a goal.
+        if held {
+            acct.own_card = false;
+            for t in self.transactions.iter_mut().filter(|t| t.kind.is_savings() && t.account == Some(id)) {
+                t.goal = None;
+            }
+        }
         Ok(())
     }
 
@@ -675,6 +800,19 @@ impl AppData {
         let (removed, kept) = std::mem::take(&mut self.transactions)
             .into_iter()
             .partition(|t| t.id == id || t.fee_of == Some(id));
+        self.transactions = kept;
+        removed
+    }
+
+    /// Removes every transaction dated in `month`, and the fees of its moves.
+    /// Returns them so they can be put back. Subscription charges and
+    /// installment portions of that month aren't recorded again.
+    pub fn delete_month(&mut self, month: YearMonth) -> Vec<Transaction> {
+        let moves: Vec<u64> =
+            self.transactions.iter().filter(|t| month.contains(t.date) && t.kind == TxKind::Move).map(|t| t.id).collect();
+        let (removed, kept) = std::mem::take(&mut self.transactions)
+            .into_iter()
+            .partition(|t| month.contains(t.date) || t.fee_of.is_some_and(|m| moves.contains(&m)));
         self.transactions = kept;
         removed
     }
@@ -765,6 +903,7 @@ impl AppData {
             || !self.savings.is_empty()
             || !self.goals.is_empty()
             || !self.subscriptions.is_empty()
+            || !self.loans.is_empty()
     }
 
     /// Repairs data loaded from disk so the rest of the app can rely on its invariants.
@@ -790,15 +929,26 @@ impl AppData {
             .chain(self.subscriptions.iter().map(|s| s.id))
             .chain(self.debit_accounts.iter().map(|a| a.id))
             .chain(self.installments.iter().map(|p| p.id))
+            .chain(self.salary_receipts.iter().map(|r| r.id))
+            .chain(self.loans.iter().map(|l| l.id))
             .max()
             .unwrap_or(0);
         self.next_id = self.next_id.max(max_id + 1);
         let ids: Vec<u64> = self.categories.iter().map(|c| c.id).collect();
         let card_ids: Vec<u64> = self.cards.iter().map(|c| c.id).collect();
         let savings_ids: Vec<u64> = self.savings.iter().map(|a| a.id).collect();
+        for l in self.loans.iter_mut() {
+            l.months = l.months.clamp(1, crate::loans::MAX_LOAN_MONTHS);
+            l.paid_before = l.paid_before.min(l.months);
+            l.payment = l.payment.max(1);
+        }
+        let loan_ids: Vec<u64> = self.loans.iter().map(|l| l.id).collect();
         let goal_ids: Vec<u64> = self.goals.iter().map(|g| g.id).collect();
         let sub_ids: Vec<u64> = self.subscriptions.iter().map(|s| s.id).collect();
         let debit_ids: Vec<u64> = self.debit_accounts.iter().map(|a| a.id).collect();
+        for a in self.savings.iter_mut().filter(|a| a.debit.is_some_and(|d| !debit_ids.contains(&d))) {
+            a.debit = None;
+        }
         // A plan is billed to its card: without the card it goes.
         self.installments.retain(|p| card_ids.contains(&p.card));
         for p in self.installments.iter_mut() {
@@ -813,6 +963,7 @@ impl AppData {
         self.transactions.retain(|t| match t.kind {
             TxKind::CardPayment => t.account.is_some_and(|a| card_ids.contains(&a)),
             TxKind::SavingsDeposit | TxKind::SavingsWithdrawal => t.account.is_some_and(|a| savings_ids.contains(&a)),
+            TxKind::LoanReceived | TxKind::LoanPayment => t.account.is_some_and(|a| loan_ids.contains(&a)),
             _ => true,
         });
         let move_ids: Vec<u64> = self.transactions.iter().filter(|t| t.kind == TxKind::Move).map(|t| t.id).collect();
@@ -1092,6 +1243,27 @@ mod tests {
         assert_eq!(data.transactions[0].category_id, 3);
         assert_eq!(data.delete_transaction(id).len(), 1);
         assert!(data.transactions.is_empty());
+    }
+
+    #[test]
+    fn deleting_a_month_leaves_the_others_and_can_be_undone() {
+        let today = d(2026, 12, 19);
+        let mut data = crate::sample::sample_data(today).normalize();
+        let before = data.clone();
+        let october = YearMonth::new(2026, 10);
+        let in_october = data.transactions.iter().filter(|t| october.contains(t.date)).count();
+        let removed = data.delete_month(october);
+        assert!(in_october > 0 && removed.len() >= in_october);
+        assert!(!data.transactions.iter().any(|t| october.contains(t.date)));
+        assert_eq!(data.transactions.len() + removed.len(), before.transactions.len());
+        // October's subscriptions and portions don't come back by themselves.
+        data.sync_subscriptions(today);
+        data.sync_installments(today);
+        assert!(!data.transactions.iter().any(|t| october.contains(t.date)));
+        assert!(data.delete_month(october).is_empty());
+        data.restore_transactions(removed);
+        let sorted = |d: &AppData| { let mut t = d.transactions.clone(); t.sort_by_key(|t| t.id); t };
+        assert_eq!(sorted(&data), sorted(&before));
     }
 
     #[test]
